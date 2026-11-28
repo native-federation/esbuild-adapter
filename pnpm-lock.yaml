@@ -16,8 +16,8 @@ importers:
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.15.0(jiti@2.7.0)(supports-color@7.2.0))
       '@softarc/native-federation':
-        specifier: ~4.10.0
-        version: 4.10.0
+        specifier: ~4.12.0
+        version: 4.12.0
       '@types/node':
         specifier: ~24.10.15
         version: 24.10.15
@@ -708,14 +708,14 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@softarc/native-federation@4.10.0':
-    resolution: {integrity: sha512-z9upOxlOgFsgxLr/44bv2hP+t4pUwzuyKrs4qUHWbRJY1jx277Lkvo9Ua2IEeysUaoZYh+wHGEl2mVvIotEQpA==}
-
-  '@softarc/sheriff-core@0.20.0':
-    resolution: {integrity: sha512-dTm5dOUMOGTV3ql7ZIuI8rE+gZawIcJLEluqRYX3KDVJ215vfUzpC9LlSL4pTW0lAAeNLelmPZBzY57jLvOPpg==}
+  '@sheriff-arch/sheriff-core@0.21.1':
+    resolution: {integrity: sha512-Ok9FN1OomQouYnP0u+/XgbxBWktAmLkn7kGUVSahZnxQ1paiS3/F/yY48AMmURoNVoFt29sdlfW8ezpzoKOmtA==}
     hasBin: true
     peerDependencies:
-      typescript: '>=4.8'
+      typescript: '>=4.8 <7'
+
+  '@softarc/native-federation@4.12.0':
+    resolution: {integrity: sha512-yxgEtuxf31pk0W96dvSad7h+ug/yU/2MOfb0bRDb0PXF5O5tyCEpaFWM/J5OomP8oymlofE7WHC49hUpYRYHUw==}
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
@@ -898,6 +898,9 @@ packages:
 
   es-module-lexer@2.3.2:
     resolution: {integrity: sha512-poHGpORABojJJucnV9KbOavETW8lBVnphkW77ER5/BQ5Fz7oXSoCNek7IH3vR5nRjdsEz926ibFYX8KtLQmdyw==}
+
+  es-module-lexer@3.0.5:
+    resolution: {integrity: sha512-RNq2lKJw53c7z9QRHeiKeA6Ez0oikOqiBGdmxQhKDxEiOX1g5QJR4IoFVwicn8uCZcRWNrXC3NZaJihgK7aEbg==}
 
   esbuild@0.28.2:
     resolution: {integrity: sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==}
@@ -1788,17 +1791,18 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.68.3':
     optional: true
 
-  '@softarc/native-federation@4.10.0':
+  '@sheriff-arch/sheriff-core@0.21.1(typescript@6.0.3)':
     dependencies:
-      '@jridgewell/sourcemap-codec': 1.6.0
-      '@softarc/sheriff-core': 0.20.0(typescript@6.0.3)
-      chalk: 6.0.1
-      es-module-lexer: 2.3.2
-      tinyglobby: 0.2.17
       typescript: 6.0.3
 
-  '@softarc/sheriff-core@0.20.0(typescript@6.0.3)':
+  '@softarc/native-federation@4.12.0':
     dependencies:
+      '@jridgewell/sourcemap-codec': 1.6.0
+      '@sheriff-arch/sheriff-core': 0.21.1(typescript@6.0.3)
+      chalk: 6.0.1
+      es-module-lexer: 3.0.5
+      semver: 7.8.6
+      tinyglobby: 0.2.17
       typescript: 6.0.3
 
   '@standard-schema/spec@1.1.0': {}
@@ -2027,6 +2031,8 @@ snapshots:
   deep-is@0.1.4: {}
 
   es-module-lexer@2.3.2: {}
+
+  es-module-lexer@3.0.5: {}
 
   esbuild@0.28.2:
     optionalDependencies:
