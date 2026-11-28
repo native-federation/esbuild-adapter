@@ -110,6 +110,8 @@ function createFixture(root: string): void {
       '',
     ].join('\n')
   );
+  // Core 4.11's no-arg fromPackageJson() (strict singleton, build: 'package') covers the per-package
+  // shared bundle; the other fixtures pass explicit options and keep the combined bundle.
   write(
     'federation.config.mjs',
     [
@@ -117,7 +119,7 @@ function createFixture(root: string): void {
       `export default withNativeFederation({`,
       `  name: 'fixture',`,
       `  exposes: { './component': './src/component.ts' },`,
-      `  shared: fromPackageJson({ singleton: true, strictVersion: true, requiredVersion: 'auto' }).only(['tiny-dep']),`,
+      `  shared: fromPackageJson().only(['tiny-dep']),`,
       `  sharedMappings: ['@fixture/ui'],`,
       `});`,
       '',
