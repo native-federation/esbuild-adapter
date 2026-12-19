@@ -46,7 +46,7 @@ const setupOptions = (
   outdir: path.join(workspaceRoot, 'dist'),
   mappedPaths: {},
   kind,
-  // Required by core's typings until v5; deprecated in favour of `kind`.
+  // Still required by core's typings; the adapter reads only `kind`.
   isMappingOrExposed: kind !== 'shared',
   hash: true,
   cache: { externals: [], bundlerCache, cachePath: path.join(workspaceRoot, '.cache') },

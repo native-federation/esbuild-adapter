@@ -29,16 +29,18 @@ npm i -D @softarc/native-federation @softarc/native-federation-esbuild
 Describe what the application shares and exposes in `federation.config.mjs`:
 
 ```js
-import { withNativeFederation, shareAll } from '@softarc/native-federation/config';
+import { withNativeFederation, fromPackageJson } from '@softarc/native-federation/config';
 import { REACT_SKIP_LIST } from '@softarc/native-federation-esbuild/frameworks/react';
 
 export default withNativeFederation({
   name: 'mfe1',
   exposes: { './component': './src/component.tsx' },
-  shared: shareAll(
-    { singleton: true, strictVersion: true, requiredVersion: 'auto' },
-    { skipList: REACT_SKIP_LIST }
-  ),
+  version: 'auto',
+  shared: fromPackageJson({
+    singleton: true,
+    strictVersion: true,
+    requiredVersion: 'auto',
+  }).skip(REACT_SKIP_LIST),
 });
 ```
 

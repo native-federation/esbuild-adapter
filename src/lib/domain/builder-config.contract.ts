@@ -6,6 +6,7 @@ export interface EsBuildBuilderOptions {
   outputPath: string;
   tsConfig?: string;
   cachePath?: string;
+  /** @deprecated Set `name` in the federation config instead; it names the cache folder. */
   projectName?: string;
   entryPoints?: string[];
   packageJson?: string;
@@ -15,6 +16,7 @@ export interface EsBuildBuilderOptions {
   watcher?: WatchPort['watch'];
   verbose?: boolean;
   rebuildDelay?: number;
+  /** @deprecated Leave it out; delete the cache folder to rebuild the shared bundles. */
   cacheExternalArtifacts?: boolean;
   adapterConfig?: EsBuildAdapterConfig;
 }
