@@ -26,6 +26,7 @@ const request = (overrides: Partial<NFBuildAdapterOptions> = {}): NFBuildAdapter
   outdir: '/workspace/dist',
   mappedPaths: {},
   kind: 'shared',
+  // Still required by core's typings; the adapter reads only `kind`.
   isMappingOrExposed: false,
   hash: false,
   cache: { externals: [], bundlerCache: undefined, cachePath: '/workspace/.cache' },
@@ -222,7 +223,6 @@ describe('sourceBuildOptions', () => {
     const { options } = sourceBuildOptions(
       request({
         kind: 'exposed',
-        isMappingOrExposed: true,
         tsConfigPath: '/workspace/tsconfig.json',
       }),
       resolve({ define: { BUILD_ID: '"42"' }, preserveSymlinks: true }),
@@ -241,7 +241,7 @@ describe('sourceBuildOptions', () => {
     const user = { name: 'user', setup: () => undefined };
     const names = (mappedPaths: NFBuildAdapterOptions['mappedPaths']) =>
       sourceBuildOptions(
-        request({ kind: 'exposed', isMappingOrExposed: true, mappedPaths }),
+        request({ kind: 'exposed', mappedPaths }),
         resolve({ plugins: [user] }),
         '/workspace'
       ).options.plugins!.map(p => p.name);
@@ -254,7 +254,7 @@ describe('sourceBuildOptions', () => {
   });
 
   it('applies neither file replacements nor the CommonJS plugin', () => {
-    const req = request({ kind: 'exposed', isMappingOrExposed: true });
+    const req = request({ kind: 'exposed' });
     const { options, entryPoints } = sourceBuildOptions(
       req,
       resolve({ fileReplacements: { 'node_modules/foo/index.js': 'src/foo-shim.js' } }),

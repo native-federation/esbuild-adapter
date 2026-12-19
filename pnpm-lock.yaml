@@ -16,8 +16,8 @@ importers:
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.15.0(jiti@2.7.0)(supports-color@7.2.0))
       '@softarc/native-federation':
-        specifier: ~4.12.0
-        version: 4.12.0
+        specifier: ~4.14.0
+        version: 4.14.0
       '@types/node':
         specifier: ~24.10.15
         version: 24.10.15
@@ -678,8 +678,8 @@ packages:
     peerDependencies:
       typescript: '>=4.8 <7'
 
-  '@softarc/native-federation@4.12.0':
-    resolution: {integrity: sha512-yxgEtuxf31pk0W96dvSad7h+ug/yU/2MOfb0bRDb0PXF5O5tyCEpaFWM/J5OomP8oymlofE7WHC49hUpYRYHUw==}
+  '@softarc/native-federation@4.14.0':
+    resolution: {integrity: sha512-HnxnUfoGdl531CTj+7cQx9Rm/REiOANO70r2iiyRq+WFpCUlk1Y9tf2GsMGBasyHmRWDoWnltX25D6NITxDxGw==}
 
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
@@ -1782,7 +1782,7 @@ snapshots:
     dependencies:
       typescript: 6.0.3
 
-  '@softarc/native-federation@4.12.0':
+  '@softarc/native-federation@4.14.0':
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
       '@sheriff-arch/sheriff-core': 0.21.1(typescript@6.0.3)

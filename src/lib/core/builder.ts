@@ -56,7 +56,6 @@ export async function runEsBuildBuilder(
       outputPath: options.outputPath,
       federationConfig: federationConfigPath,
       tsConfig: options.tsConfig,
-      verbose: options.verbose,
       watch: options.watch,
       watchLinkedDeps: options.watchLinkedDeps,
       dev: options.dev,
