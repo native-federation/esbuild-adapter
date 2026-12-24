@@ -21,7 +21,8 @@ export function createSharedMappingsPlugin(sharedMappings: PathToImport): Plugin
       });
 
       build.onResolve({ filter: /^[.]/ }, args => {
-        if (args.kind !== 'import-statement' || args.namespace !== 'file') {
+        const isImport = args.kind === 'import-statement' || args.kind === 'dynamic-import';
+        if (!isImport || args.namespace !== 'file') {
           return {};
         }
 

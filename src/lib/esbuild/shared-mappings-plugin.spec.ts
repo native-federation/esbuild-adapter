@@ -16,6 +16,7 @@ type ResolveHandler = (args: OnResolveArgs) => Promise<{ path?: string; external
  * - `ui` re-exports two files and deliberately hides a third.
  * - `ui/lib/testing` is a secondary entry point nested under `ui`'s barrel.
  * - `renamed` re-exports under a different name than the class is declared with.
+ * - `lazy` publishes one routes file in full and, through `export *`, one without its default export.
  */
 let ws: string;
 
@@ -41,6 +42,13 @@ beforeAll(() => {
 
   write('libs/renamed/src/index.ts', "export { Badge as RenamedBadge } from './lib/badge';\n");
   write('libs/renamed/src/lib/badge.ts', 'export class Badge {}\n');
+
+  write(
+    'libs/lazy/src/index.ts',
+    "export * from './lib/named.routes';\nexport * from './lib/default.routes';\n"
+  );
+  write('libs/lazy/src/lib/named.routes.ts', 'export const routes = [];\n');
+  write('libs/lazy/src/lib/default.routes.ts', 'export const id = 1;\nexport default [];\n');
 
   write('apps/app/src/main.ts');
 
@@ -76,6 +84,8 @@ function setupPlugin(mappedPaths: PathToImport): {
 }
 
 const foo = (): PathToImport => ({ [path.join(ws, 'libs/foo/src/public-api.ts')]: 'foo-remote' });
+
+const lazy = (): PathToImport => ({ [path.join(ws, 'libs/lazy/src/index.ts')]: '@myorg/lazy' });
 
 const ui = (): PathToImport => ({
   [path.join(ws, 'libs/ui/src/index.ts')]: '@myorg/ui',
@@ -172,7 +182,35 @@ describe('createSharedMappingsPlugin', () => {
     expect(result).toEqual({});
   });
 
-  it('ignores non-import-statement kinds', async () => {
+  it.each(['index', 'lib/named.routes'])(
+    'maps a lazy import of %s, which the barrel publishes in full',
+    async file => {
+      const { handler } = setupPlugin(lazy());
+
+      const result = await resolve(handler!, {
+        from: 'apps/app/src/main.ts',
+        import: `../../../libs/lazy/src/${file}`,
+        kind: 'dynamic-import',
+      });
+
+      expect(result).toEqual({ path: '@myorg/lazy', external: true });
+    }
+  );
+
+  // `export *` leaves `default` out, which is what a router or React.lazy reads off an import().
+  it('declines a lazy import of a file whose default export the barrel does not publish', async () => {
+    const { handler } = setupPlugin(lazy());
+
+    const result = await resolve(handler!, {
+      from: 'apps/app/src/main.ts',
+      import: '../../../libs/lazy/src/lib/default.routes',
+      kind: 'dynamic-import',
+    });
+
+    expect(result).toEqual({});
+  });
+
+  it('ignores a require() call', async () => {
     const { handler } = setupPlugin(foo());
 
     const result = await resolve(handler!, {
