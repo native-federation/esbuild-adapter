@@ -33,7 +33,11 @@ export function sourceBuildOptions(
     resolveExtensions: withDefaults(SOURCE_EXTENSIONS, config.resolveExtensions),
     plugins: [
       ...(hasMappings ? [createSharedMappingsPlugin(request.mappedPaths)] : []),
+      // Before the CommonJS plugin, so a user plugin can still answer a require() itself.
       ...config.plugins,
+      // An import of a subpath that isn't shared would keep the whole module from loading, also
+      // when the require() is optional.
+      createCommonJsPlugin(request.external, { subpaths: false }),
     ],
   };
   return { options, entryPoints: request.entryPoints };

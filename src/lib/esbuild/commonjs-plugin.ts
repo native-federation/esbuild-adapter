@@ -8,8 +8,8 @@ const ESM_PREFIX = 'esm:';
 // in ESM output on node). Each such require is routed to a CJS stub that gets the external through
 // an ESM stub instead, so the import stays a real top-level import. Files are never converted, so
 // everything else keeps esbuild's own CJS interop.
-export function createCommonJsPlugin(external: string[]): Plugin {
-  const matchesExternal = createExternalMatcher(external);
+export function createCommonJsPlugin(external: string[], { subpaths = true } = {}): Plugin {
+  const matchesExternal = createExternalMatcher(external, { subpaths });
 
   return {
     name: 'commonjs',
@@ -57,7 +57,10 @@ const TO_MODULE_EXPORTS = `function (ns) {
 }`;
 
 // Mirrors esbuild's `external` matching: exact names, their subpaths, and `*` wildcards.
-export function createExternalMatcher(external: string[]): (specifier: string) => boolean {
+export function createExternalMatcher(
+  external: string[],
+  { subpaths = true } = {}
+): (specifier: string) => boolean {
   const names = new Set(external.filter(ext => !ext.includes('*')));
   const wildcards = external
     .filter(ext => ext.includes('*'))
@@ -65,6 +68,7 @@ export function createExternalMatcher(external: string[]): (specifier: string) =
 
   return specifier => {
     if (names.has(specifier) || wildcards.some(re => re.test(specifier))) return true;
+    if (!subpaths) return false;
     for (let i = specifier.indexOf('/'); i > 0; i = specifier.indexOf('/', i + 1)) {
       if (names.has(specifier.slice(0, i))) return true;
     }

@@ -203,4 +203,12 @@ describe('createExternalMatcher', () => {
       expect(isExternal(specifier)).toBe(false);
     }
   );
+
+  it('matches only listed names without subpaths', () => {
+    const isListed = createExternalMatcher(['react', 'rxjs/*'], { subpaths: false });
+
+    expect(isListed('react')).toBe(true);
+    expect(isListed('rxjs/operators')).toBe(true);
+    expect(isListed('react/jsx-runtime')).toBe(false);
+  });
 });
