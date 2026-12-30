@@ -10,6 +10,9 @@
   },
   "bugs": "https://github.com/native-federation/esbuild-adapter/issues",
   "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "node esbuild.config.mjs && tsc -p tsconfig.build.json",
     "lint": "eslint src",
@@ -18,14 +21,15 @@
     "test": "vitest"
   },
   "dependencies": {
+    "@softarc/native-federation-typescript-analyzer": "5.0.0-next.7",
     "esbuild": "^0.28.2"
   },
   "peerDependencies": {
-    "@softarc/native-federation": "~4.14.0"
+    "@softarc/native-federation": "5.0.0-next.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@softarc/native-federation": "~4.14.0",
+    "@softarc/native-federation": "5.0.0-next.7",
     "@types/node": "~24.10.15",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.15.0",
