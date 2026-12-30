@@ -9,38 +9,32 @@ The esbuild adapter for **Native Federation**: the mental model of Module Federa
 📖 **[Documentation](https://native-federation.com/docs/v4/adapters/esbuild/)**
 
 > [!NOTE]
-> This is **v4**. Upgrading? See the [migration guide](https://native-federation.com/docs/v4/migration/). On Angular? Use the [Angular adapter](https://native-federation.com/docs/v4/angular-adapter/) instead.
+> This is a **prerelease of v5**. Coming from v4? See [Migrating from v4](#migrating-from-v4). The linked documentation still describes v4. On Angular? Use the [Angular adapter](https://native-federation.com/docs/v4/angular-adapter/) instead.
 
 ## Features
 
 - **Framework-agnostic** — plugs the [core builder](https://native-federation.com/docs/v4/core/) into esbuild for React, Preact, Lit or plain TypeScript; no CLI wrapper or framework coupling.
-- **Framework presets** — bundle per-framework esbuild settings (file replacements, loaders, `resolveExtensions`, esbuild plugins) into one value. React needs none; `REACT_SKIP_LIST` keeps its server-only builds out of the browser share.
+- **Framework presets** — bundle per-framework esbuild settings (file replacements, loaders, `resolveExtensions`, esbuild plugins) into one value. React needs none.
 - **CommonJS just works** — a CJS `require()` of another shared package becomes a real ESM import instead of a shim that throws in the browser; everything else uses esbuild's own interop.
 - **Watch mode** — a debounced, cancellable rebuild queue that only re-bundles what changed.
 
 ## Quick start
 
-Install the adapter next to its peer dependency, core:
+Install the adapter next to its peer dependency, core. It needs Node 22 or later:
 
 ```bash
-npm i -D @softarc/native-federation @softarc/native-federation-esbuild
+npm i -D @softarc/native-federation@5.0.0-next.7 @softarc/native-federation-esbuild@next
 ```
 
 Describe what the application shares and exposes in `federation.config.mjs`:
 
 ```js
 import { withNativeFederation, fromPackageJson } from '@softarc/native-federation/config';
-import { REACT_SKIP_LIST } from '@softarc/native-federation-esbuild/frameworks/react';
 
 export default withNativeFederation({
   name: 'mfe1',
   exposes: { './component': './src/component.tsx' },
-  version: 'auto',
-  shared: fromPackageJson({
-    singleton: true,
-    strictVersion: true,
-    requiredVersion: 'auto',
-  }).skip(REACT_SKIP_LIST),
+  shared: fromPackageJson('package.json', { singleton: true, strictVersion: true }),
 });
 ```
 
@@ -64,11 +58,44 @@ if (!dev) await federation.close();
 
 The resulting `remoteEntry.json` is loaded at runtime by the [orchestrator](https://native-federation.com/docs/v4/orchestrator/). The [Getting Started](https://native-federation.com/docs/v4/adapters/esbuild/getting-started/) guide walks through a complete React remote and host page, and the [playground](https://github.com/native-federation/playground) has runnable examples.
 
+`tsConfig` defaults to the nearest `tsconfig.json` or `jsconfig.json`, from the folder of the federation config up to the workspace root. Core and esbuild both read path aliases from it; without one, aliases are not resolved. In watch mode, restart the build after changing it.
+
+## Migrating from v4
+
+The federation config changes with core 5. Core names the replacement when it finds an old option, and its [migration guide](https://native-federation.com/docs/v5/migration) covers them all. In this package:
+
+| v4                                              | v5                                                                                                                     |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `REACT_SKIP_LIST`, `ESBUILD_SKIP_LIST`          | Remove them. Core only shares the subpaths of a package that your code imports.                                        |
+| `reactFrameworkPlugin()`, `needsCommonJsPlugin` | Remove them, they had no effect.                                                                                       |
+| Option `projectName`                            | Set `name` in the federation config.                                                                                   |
+| Option `packageJson`                            | Name the file in the federation config: `fromPackageJson('package.json')`.                                             |
+| Option `cacheExternalArtifacts: false`          | Delete the cache folder to rebuild the shared packages.                                                                |
+| `createEsBuildAdapter(config)`                  | `createEsBuildAdapter(config, { workspaceRoot, dev, tsConfig })`, with the same values that core and its analyzer get. |
+
+Use orchestrator 5 in the host, and update hosts before remotes: orchestrator 4 does not support v5 remotes. A v5 host loads v4 remotes with the converter:
+
+```js
+import { initFederation } from '@softarc/native-federation-orchestrator';
+import { convertV4RemoteEntry } from '@softarc/native-federation-orchestrator/v4';
+
+await initFederation(manifest, { convertLegacyRemoteEntryFn: convertV4RemoteEntry });
+```
+
+If a v4 remote shares more subpaths of a package than the v5 host does (`includeSecondaries: { keepAll: true }`), it loads its own copy. To keep one copy of React, let the host share them too:
+
+```js
+shared: fromPackageJson('package.json', { singleton: true, strictVersion: true }).patch(
+  ['react', 'react-dom'],
+  { secondaries: { prune: false, exclude: ['server*', 'static*', 'test-utils'] } }
+),
+```
+
 ## Documentation
 
 - [Builder](https://native-federation.com/docs/v4/adapters/esbuild/builder/) — `runEsBuildBuilder`, every `EsBuildBuilderOptions` field and the lower-level `createEsBuildAdapter`
 - [Adapter configuration](https://native-federation.com/docs/v4/adapters/esbuild/configuration/) — esbuild `plugins`, `frameworks` presets, `fileReplacements` and `loader`
-- [React & CommonJS interop](https://native-federation.com/docs/v4/adapters/esbuild/react-interop/) — the React preset, the CJS plugin and the Shadow-DOM custom-element pattern
+- [React & CommonJS interop](https://native-federation.com/docs/v4/adapters/esbuild/react-interop/) — the CJS plugin and the Shadow-DOM custom-element pattern
 - [Core configuration](https://native-federation.com/docs/v4/core/configuration/) and [sharing dependencies](https://native-federation.com/docs/v4/core/sharing/)
 - [Mental model](https://native-federation.com/docs/v4/mental-model/)
 - [FAQ](https://native-federation.com/docs/v4/faq/)
