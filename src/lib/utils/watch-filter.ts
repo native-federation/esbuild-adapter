@@ -23,6 +23,6 @@ export function createChangeFilter(options: ChangeFilterOptions): (changedPath: 
 const inNodeModules = (file: string) => file.split(/[\\/]/).includes('node_modules');
 
 // Watching the root recursively would walk node_modules; its files get watched singly after a build.
-export function mappingWatchDirs(dirs: string[], workspaceRoot: string): string[] {
+export function withoutWorkspaceRoot(dirs: string[], workspaceRoot: string): string[] {
   return dirs.filter(dir => !isUnderDir(workspaceRoot, dir));
 }

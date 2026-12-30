@@ -23,8 +23,8 @@ export function readKeyedVersions(): KeyedVersions {
   };
 }
 
-// Keyed on the adapter-derived npm bundle options, so any new option reaches the key by default.
-// They include the adapter's own `dev`, which core can't see when it differs from its own. Plugins are reduced to their name: the rest is behaviour or per-process state.
+// Built from the options themselves, so a new one reaches the key by default, as does the adapter's
+// `dev`: core only knows its own. Of a plugin only the name counts, the rest is behaviour or state.
 export function createSharedCacheKey(
   config: ResolvedAdapterConfig,
   dev: boolean,

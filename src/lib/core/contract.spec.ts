@@ -345,16 +345,19 @@ describe('watch mode on real files', () => {
     }
   });
 
-  it('does not lose a save in a mapping during the first build', async () => {
+  it.each([
+    { name: 'a mapping', file: 'libs/ui/theme.ts', variable: 'theme' },
+    { name: 'an exposed module', file: 'src/common.ts', variable: 'common' },
+  ])('does not lose a save in $name during the first build', async ({ file, variable }) => {
     let saved = false;
     const saveOnce: Plugin = {
       name: 'save-once',
       setup: build =>
         build.onEnd(({ metafile }) => {
           // Once a bundle has read the old contents.
-          if (saved || !metafile!.inputs['libs/ui/theme.ts']) return;
+          if (saved || !metafile!.inputs[file]) return;
           saved = true;
-          write('libs/ui/theme.ts', `export const theme = 'saved-early';\n`);
+          write(file, `export const ${variable} = 'saved-early';\n`);
         }),
     };
     const { builder, output } = await watch([sidePlugin, saveOnce]);
@@ -364,4 +367,21 @@ describe('watch mode on real files', () => {
       await builder.close();
     }
   });
+
+  it.each(['late', 'new-folder/late'])(
+    'picks up src/%s.ts created after its import',
+    async name => {
+      const error = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      const { builder, output } = await watch([sidePlugin]);
+      try {
+        write('src/common.ts', `export { late as common } from './${name}';\n`);
+        await vi.waitFor(() => expect(error).toHaveBeenCalled(), { timeout: 5000 });
+        write(`src/${name}.ts`, `export const late = 'created-late';\n`);
+        await vi.waitFor(() => expect(output()).toContain('created-late'), { timeout: 5000 });
+      } finally {
+        await builder.close();
+        fs.rmSync(abs(`src/${name}.ts`), { force: true });
+      }
+    }
+  );
 });

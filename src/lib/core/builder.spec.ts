@@ -1,3 +1,4 @@
+import type { PluginBuild } from 'esbuild';
 import type { Mock } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -883,6 +884,20 @@ describe('runEsBuildBuilder', () => {
       } finally {
         await builder.close();
       }
+    });
+
+    // An open watcher keeps the process of a failed build alive.
+    it('closes the watcher when the first build fails', async () => {
+      const error = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      const closes = fakeWatcher.closes;
+      const failing = {
+        name: 'failing',
+        setup: (build: PluginBuild) => void build.onStart(() => ({ errors: [{ text: '<FAIL>' }] })),
+      };
+
+      await expect(watch({ adapterConfig: { plugins: [failing] } })).rejects.toThrow('<FAIL>');
+      expect(fakeWatcher.closes).toBe(closes + 1);
+      error.mockRestore();
     });
 
     it('hands a custom watch port to the file watcher', async () => {

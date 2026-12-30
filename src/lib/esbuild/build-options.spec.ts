@@ -233,6 +233,14 @@ describe('sourceBuildOptions', () => {
     });
   });
 
+  it('splits shared code only when core asks for chunks', () => {
+    const splitting = (chunks: boolean) =>
+      sourceBuildOptions(request({ kind: 'exposed', chunks }), resolve(), run).splitting;
+
+    expect(splitting(true)).toBe(true);
+    expect(splitting(false)).toBe(false);
+  });
+
   it('adds the shared-mappings plugin only when there are mappings', () => {
     const user = { name: 'user', setup: () => undefined };
     const names = (overrides: Partial<NFBundleOptions>) =>

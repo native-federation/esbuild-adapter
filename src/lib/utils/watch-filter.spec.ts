@@ -1,5 +1,5 @@
 import * as path from 'path';
-import { createChangeFilter, mappingWatchDirs } from './watch-filter.js';
+import { createChangeFilter, withoutWorkspaceRoot } from './watch-filter.js';
 
 // A workspace root that is deliberately not cwd, the case a cwd-relative resolve gets wrong.
 const root = path.resolve('/tmp/nf-watch-filter/ws');
@@ -54,9 +54,9 @@ describe('createChangeFilter', () => {
   });
 });
 
-describe('mappingWatchDirs', () => {
-  it('keeps mapping dirs inside the workspace', () => {
-    expect(mappingWatchDirs([at('libs/ui'), at('libs/kit/src')], root)).toEqual([
+describe('withoutWorkspaceRoot', () => {
+  it('keeps dirs inside the workspace', () => {
+    expect(withoutWorkspaceRoot([at('libs/ui'), at('libs/kit/src')], root)).toEqual([
       at('libs/ui'),
       at('libs/kit/src'),
     ]);
@@ -64,17 +64,17 @@ describe('mappingWatchDirs', () => {
 
   // e.g. `"@app/env": ["env.ts"]`: its dirname is the workspace root itself.
   it('drops the workspace root', () => {
-    expect(mappingWatchDirs([at(), at('libs/ui')], root)).toEqual([at('libs/ui')]);
+    expect(withoutWorkspaceRoot([at(), at('libs/ui')], root)).toEqual([at('libs/ui')]);
   });
 
   // A mapping into a monorepo root above an app's workspace root.
   it('drops a dir above the workspace root', () => {
     const above = path.dirname(root).split(path.sep).join('/');
-    expect(mappingWatchDirs([above], root)).toEqual([]);
+    expect(withoutWorkspaceRoot([above], root)).toEqual([]);
   });
 
   it('keeps a dir outside the workspace that does not contain it', () => {
     const sibling = path.resolve(root, '../shared').split(path.sep).join('/');
-    expect(mappingWatchDirs([sibling], root)).toEqual([sibling]);
+    expect(withoutWorkspaceRoot([sibling], root)).toEqual([sibling]);
   });
 });

@@ -1,8 +1,13 @@
+import { createRequire } from 'module';
 import * as path from 'path';
-import ts from 'typescript';
+import type * as TypeScript from 'typescript';
+
+const require = createRequire(import.meta.url);
 
 // The tsconfig and every file its `extends` chain leads to.
 export function tsConfigFiles(tsConfig: string): string[] {
+  // Here, as loading it is slow and importing this package shouldn't be.
+  const ts = require('typescript') as typeof TypeScript;
   // esbuild and the analyzer report a missing or broken file.
   if (!ts.sys.fileExists(tsConfig)) return [tsConfig];
 

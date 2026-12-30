@@ -66,5 +66,6 @@ esbuild options and plugins, and `utils/` holds bundler-independent helpers.
 
 ## Version Management
 
-The version lives in the root `package.json`. Release: update the version, `pnpm build`, publish
-from the root (`files: ["dist"]`).
+A tag sets the version: pushing `v5.0.0-next.1` makes CI build, check and stage that version on npm,
+where a maintainer approves it. Tags with a `-` get the dist-tag `next`. The version in `package.json`
+is not kept up to date. v5 is developed on `v5-release`, 4.x on `main`.

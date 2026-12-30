@@ -13,11 +13,11 @@ For the smoothest experience, we find that contributions focusing on functionali
 1. Fork and clone the repo
 2. Install dependencies: `pnpm install`
 3. Build the library: `pnpm build`
-4. Create a branch: `git checkout -b my-feature`
+4. Create a branch, from `v5-release` for v5 or from `main` for 4.x: `git checkout -b my-feature`
 5. Make your changes
 6. Lint your code: `pnpm lint`
 7. Test your code: `pnpm test`
-8. Push your branch and open a PR
+8. Push your branch and open a PR into the branch you started from
 
 ## Pull Request Guidelines
 

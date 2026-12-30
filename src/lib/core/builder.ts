@@ -20,7 +20,7 @@ import type {
 import { createEsBuildAdapter } from './esbuild-adapter.js';
 import { normalizeBuilderOptions } from './normalize-options.js';
 import { tsConfigFiles } from '../utils/tsconfig-files.js';
-import { createChangeFilter, mappingWatchDirs } from '../utils/watch-filter.js';
+import { createChangeFilter, withoutWorkspaceRoot } from '../utils/watch-filter.js';
 
 export interface EsBuildBuilder {
   federationInfo: FederationInfo;
@@ -107,9 +107,13 @@ export async function runEsBuildBuilder(
   const syncWatcher = () =>
     syncNfFileWatcher(watcher, fb.inputs, options.watchLinkedDeps ? linkedDirs : []);
 
-  // Before the first build, so a save during it isn't lost. Also covers files created in a mapping
-  // lib later on.
-  watcher.addPaths(mappingWatchDirs(sharedMappingDirs(fb.config), workspaceRoot));
+  // Before the first build, so a save during it isn't lost. The folders also cover files created
+  // later on; the files themselves are for one that sits in the workspace root.
+  const exposed = Object.values(fb.config.exposes).map(({ file }) =>
+    path.resolve(workspaceRoot, file)
+  );
+  const sourceDirs = [...sharedMappingDirs(fb.config), ...exposed.map(file => path.dirname(file))];
+  watcher.addPaths([...withoutWorkspaceRoot(sourceDirs, workspaceRoot), ...exposed]);
   await firstBuild(watcher);
   syncWatcher();
   started = true;
