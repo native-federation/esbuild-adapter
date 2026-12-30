@@ -254,10 +254,22 @@ const emitter = new Emitter();
 export default emitter;
 export const on = emitter.on;`,
   'names-only': `export const a = 'a';`,
-  // Node gives a flagged CJS file this shape: all of module.exports as default, plus its names.
-  'node-flagged': `const exports = { __esModule: true, default: () => 'the default', named: 'the name' };
-export default exports;
-export const __esModule = true, named = exports.named;`,
+  'falsy-flag': `export default () => 'called';
+export const __esModule = false, a = 'a';`,
+  // The name Node uses for what a require() should return.
+  'node-primitive': `export default 'text';
+export { default as 'module.exports' } from './index.mjs';`,
+};
+
+// Externals that aren't shared, which Node loads itself on platform node. Their namespace has a
+// `module.exports` key since Node 23.
+const LOADED_BY_NODE = {
+  'node-callable': `module.exports = () => 'called';
+module.exports.state = 'state';`,
+  'node-object': `module.exports = { v: 'v' };`,
+  'node-flagged': `Object.defineProperty(exports, '__esModule', { value: true });
+exports.default = () => 'the default';
+exports.named = 'the name';`,
 };
 
 describe('require() of a shared package', () => {
@@ -267,8 +279,9 @@ describe('require() of a shared package', () => {
   // Runs in its own process, as a browser would load it: Vitest has a global `require`.
   async function evaluate(source: string): Promise<unknown> {
     for (const [name, code] of Object.entries(PUBLISHED)) pkg(name, 'index.mjs', code);
+    for (const [name, code] of Object.entries(LOADED_BY_NODE)) pkg(name, 'index.js', code);
     write('requires.js', `${INTEROP}\nmodule.exports = ${source};\n`);
-    const external = Object.keys(PUBLISHED);
+    const external = Object.keys({ ...PUBLISHED, ...LOADED_BY_NODE });
     write(
       'requires.mjs',
       await bundle([path.join(ws, 'requires.js')], [createCommonJsPlugin(external)], { external })
@@ -306,17 +319,40 @@ describe('require() of a shared package', () => {
       expected: ['the default', 'the name'],
     },
     {
+      name: 'a function that Node loads itself',
+      source: `[require('node-callable')(), require('node-callable').state]`,
+      expected: ['called', 'state'],
+    },
+    {
+      name: 'an object that Node loads itself',
+      source: `require('node-object')`,
+      expected: { v: 'v' },
+    },
+    {
       name: 'an __esModule package that Node loads itself',
       source: `[interop(require('node-flagged')).default(), require('node-flagged').named]`,
       expected: ['the default', 'the name'],
     },
     {
-      name: 'a package that exports a primitive',
-      source: `require('primitive')`,
+      name: 'a primitive that Node loads itself',
+      source: `require('node-primitive')`,
       expected: 'text',
     },
   ])('gives the module.exports of $name', async ({ source, expected }) => {
     expect(await evaluate(source)).toEqual(expected);
+  });
+
+  // It looks the same as `module.exports = 'text'`, but only an ES module's callers use `.default`.
+  it('keeps the `default` of a module that only has a primitive', async () => {
+    expect(
+      await evaluate(`[require('primitive').default, interop(require('primitive')).default]`)
+    ).toEqual(['text', 'text']);
+  });
+
+  it('leaves an ES module that exports a falsy __esModule as is', async () => {
+    const source = `(lib => [lib.__esModule, lib.default(), lib.a])(require('falsy-flag'))`;
+
+    expect(await evaluate(source)).toEqual([false, 'called', 'a']);
   });
 
   it('gives compiled code the default of an ES module with other exports', async () => {

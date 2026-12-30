@@ -69,16 +69,18 @@ function registerStubs(build: PluginBuild): void {
 // as a named export; CJS callers get that default back. Names are compared because a package may
 // change a property after it loaded, values because a named export may be an inherited property.
 // Any other namespace with a default is marked as __esModule for compiled callers, through getters
-// so its exports stay live.
+// so its exports stay live. That includes a primitive default, which may be an ES module's.
 const TO_MODULE_EXPORTS = `function (ns) {
+  // Node's own name for what a require() returns, on the CommonJS files it loads itself.
+  if ('module.exports' in ns) return ns['module.exports'];
   if (!('default' in ns)) return ns;
   var value = Object(ns.default);
   var names = Object.keys(value);
-  var isCommonJs = Object.keys(ns).every(function (key) {
+  var isCommonJs = value === ns.default && Object.keys(ns).every(function (key) {
     return key === 'default' || names.includes(key) || ns[key] === undefined || ns[key] === value[key];
   });
-  if (isCommonJs) return ns.default;
-  if (ns.__esModule) return ns;
+  if (isCommonJs) return value;
+  if ('__esModule' in ns) return ns;
   return Object.keys(ns).reduce(function (result, key) {
     return Object.defineProperty(result, key, { enumerable: true, get: function () { return ns[key]; } });
   }, Object.defineProperty({}, '__esModule', { value: true }));
