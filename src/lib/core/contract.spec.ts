@@ -384,4 +384,41 @@ describe('watch mode on real files', () => {
       }
     }
   );
+
+  it('does not watch the node_modules next to an exposed file, but still the file', async () => {
+    write('apps/mfe/main.ts', `export const main = 'before';\n`);
+    write('apps/mfe/node_modules/dep/index.js', '');
+    write(
+      'apps/mfe/federation.config.mjs',
+      `import { withNativeFederation } from '@softarc/native-federation/config';
+export default withNativeFederation({ name: 'mfe', exposes: { './main': './apps/mfe/main.ts' } });
+`
+    );
+    const dirs: string[] = [];
+    const outputPath = `dist/${++run}`;
+    const builder = await runEsBuildBuilder('apps/mfe/federation.config.mjs', {
+      workspaceRoot: root,
+      outputPath,
+      cachePath: `cache/${run}`,
+      dev: true,
+      watch: true,
+      rebuildDelay: 20,
+      watcher: (dir, options, onEvent) => {
+        if (options.recursive) dirs.push(posix(dir));
+        const handle = fs.watch(dir, options);
+        handle.on('change', (...[, file]) => onEvent(file === null ? null : String(file)));
+        return { close: () => handle.close() };
+      },
+    });
+    try {
+      expect(dirs).not.toContain(posix(abs('apps/mfe')));
+      write('apps/mfe/main.ts', `export const main = 'after';\n`);
+      await vi.waitFor(
+        () => expect(Object.values(published(outputPath)).join()).toContain('after'),
+        { timeout: 5000 }
+      );
+    } finally {
+      await builder.close();
+    }
+  });
 });

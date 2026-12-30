@@ -60,6 +60,10 @@ The resulting `remoteEntry.json` is loaded at runtime by the [orchestrator](http
 
 `tsConfig` defaults to the nearest `tsconfig.json` or `jsconfig.json`, from the folder of the federation config up to the workspace root. Core and esbuild both read path aliases from it; without one, aliases and compiler options such as `jsx` are not applied. In watch mode, restart the build after changing it or a file it extends. If your `tsconfig.json` only has `references`, as in Vite's template, pass the one with the compiler options, such as `tsconfig.app.json`.
 
+Watch mode notices a new file in the folder of an exposed file, unless that folder is the workspace root or has its own `node_modules`. Keep exposed files in a folder such as `src`, or save the importing file again.
+
+In production, the stylesheet of an exposed module gets a hash in its name (`a-1a2b3c4d.css`), and `remoteEntry.json` doesn't list it. Look the name up in the output folder instead of linking to a fixed one.
+
 Shared packages don't get your tsconfig. If one is linked from its source files and uses path aliases or JSX, build it first and share the built files, or it may bundle its own copy of a package such as React.
 
 ## Migrating from v4

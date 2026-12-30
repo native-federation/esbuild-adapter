@@ -20,15 +20,19 @@ export function createBareImportsPlugin(bareImports: readonly string[]): Plugin 
       build.onResolve({ filter: /.*/ }, ({ kind, path }) => {
         if (kind === 'entry-point') return undefined;
         const name = withoutTrailingSlash(path);
-        return (SCRIPT_IMPORTS.has(kind) ? bareImports : paths).some(bare =>
-          matchesName(name, bare)
-        )
-          ? { path: name, external: true }
-          : undefined;
+        const names = SCRIPT_IMPORTS.has(kind) ? bareImports : paths;
+        if (!names.some(bare => matchesName(name, bare))) return undefined;
+        // The CommonJS plugin took the listed names, and a user plugin what it handles itself.
+        const warnings = kind === 'require-call' ? [{ text: requireWarning(name) }] : [];
+        return { path: name, external: true, warnings };
       });
     },
   };
 }
+
+const requireWarning = (name: string) =>
+  `require('${name}') will throw when it runs, as '${name}' is not shared. If the page provides ` +
+  `it, add '${name}' to 'externals' in the federation config.`;
 
 // `buffer/` asks for the npm package instead of the builtin; it is published as `buffer`.
 export const withoutTrailingSlash = (specifier: string): string =>

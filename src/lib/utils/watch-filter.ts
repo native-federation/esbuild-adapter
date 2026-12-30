@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as path from 'path';
 import { isUnderDir } from '@softarc/native-federation/internal';
 
@@ -26,3 +27,6 @@ const inNodeModules = (file: string) => file.split(/[\\/]/).includes('node_modul
 export function withoutWorkspaceRoot(dirs: string[], workspaceRoot: string): string[] {
   return dirs.filter(dir => !isUnderDir(workspaceRoot, dir));
 }
+
+// A project folder in a monorepo: watching it would walk its node_modules as well.
+export const hasNodeModules = (dir: string) => fs.existsSync(path.join(dir, 'node_modules'));

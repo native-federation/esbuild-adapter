@@ -261,6 +261,51 @@ describe('sourceBuildOptions', () => {
     ]);
   });
 
+  describe('a require() of an unlisted subpath in a shared package', () => {
+    const build = (plugins: esbuild.Plugin[]) => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nf-esbuild-subpath-')));
+      fs.writeFileSync(path.join(root, 'lib.js'), `module.exports = require('react/sub');\n`);
+      return esbuild
+        .build({
+          ...sharedBuildOptions(
+            request({
+              entryPoints: [{ fileName: path.join(root, 'lib.js'), outName: 'lib.js' }],
+              outdir: path.join(root, 'dist'),
+            }),
+            resolve({ plugins }),
+            { workspaceRoot: root }
+          ),
+          logLevel: 'silent',
+        })
+        .finally(() => fs.rmSync(root, { recursive: true, force: true }));
+    };
+
+    // Else the build is green and only the browser tells.
+    it('warns, and says how to fix it', async () => {
+      const { warnings } = await build([]);
+
+      expect(warnings.map(w => w.text)).toEqual([
+        expect.stringContaining("add 'react/sub' to 'externals'"),
+      ]);
+    });
+
+    it('is left to a user plugin that handles it', async () => {
+      const own: esbuild.Plugin = {
+        name: 'own',
+        setup(b) {
+          b.onResolve({ filter: /^react\/sub$/ }, () => ({ path: 'own', namespace: 'own' }));
+          b.onLoad({ filter: /.*/, namespace: 'own' }, () => ({
+            contents: `module.exports = '<OWN>'`,
+          }));
+        },
+      };
+      const { warnings, outputFiles } = await build([own]);
+
+      expect(warnings).toEqual([]);
+      expect(outputFiles![0]!.text).toContain('<OWN>');
+    });
+  });
+
   it('applies no file replacements', () => {
     const req = request({ kind: 'exposed' });
     const options = sourceBuildOptions(

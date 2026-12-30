@@ -8,8 +8,8 @@ const require = createRequire(import.meta.url);
 export function tsConfigFiles(tsConfig: string): string[] {
   // Here, as loading it is slow and importing this package shouldn't be.
   const ts = require('typescript') as typeof TypeScript;
-  // esbuild and the analyzer report a missing or broken file.
-  if (!ts.sys.fileExists(tsConfig)) return [tsConfig];
+  // esbuild and the analyzer report a missing, unreadable or broken file.
+  if (ts.sys.readFile(tsConfig) === undefined) return [tsConfig];
 
   const files = new Set([tsConfig]);
   const readFile = (file: string) => {
@@ -17,14 +17,16 @@ export function tsConfigFiles(tsConfig: string): string[] {
     if (path.basename(file) !== 'package.json') files.add(path.resolve(file));
     return ts.sys.readFile(file);
   };
-  const source = ts.readJsonConfigFile(tsConfig, readFile);
+  // On a syntax error, TypeScript asserts that the name has forward slashes.
+  const fileName = tsConfig.replace(/\\/g, '/');
+  const source = ts.readJsonConfigFile(fileName, readFile);
   // Only for the files it reads.
   ts.parseJsonSourceFileConfigFileContent(
     source,
     { ...ts.sys, readFile, readDirectory: () => [] },
-    path.dirname(tsConfig),
+    path.posix.dirname(fileName),
     undefined,
-    tsConfig
+    fileName
   );
   return [...files];
 }

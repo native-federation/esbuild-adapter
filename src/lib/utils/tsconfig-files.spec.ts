@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import ts from 'typescript';
 import { tsConfigFiles } from './tsconfig-files.js';
 
 let root: string;
@@ -43,5 +44,26 @@ describe('tsConfigFiles', () => {
 
     expect(filesOf('missing.json')).toEqual(['missing.json']);
     expect(filesOf('broken.json')).toEqual(['broken.json']);
+  });
+
+  // chmod does nothing on Windows or for root.
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)(
+    'does not throw on an unreadable file',
+    () => {
+      write('secret.json', '{}');
+      fs.chmodSync(path.join(root, 'secret.json'), 0);
+
+      expect(filesOf('secret.json')).toEqual(['secret.json']);
+    }
+  );
+
+  // As on Windows, where TypeScript would throw an internal error on the backslashes.
+  it('hands TypeScript a broken file with forward slashes', () => {
+    const readFile = vi.spyOn(ts.sys, 'readFile').mockReturnValue('{ "extends": ');
+    try {
+      expect(() => tsConfigFiles('C:\\app\\tsconfig.json')).not.toThrow();
+    } finally {
+      readFile.mockRestore();
+    }
   });
 });
