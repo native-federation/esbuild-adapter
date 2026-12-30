@@ -36,6 +36,14 @@ export function classifyOutputs(
   return kinds;
 }
 
+// The stylesheets esbuild names after their entry, without a hash. By base name.
+export function entryStylesheets({ outputs }: esbuild.Metafile): Set<string> {
+  const names = Object.values(outputs).flatMap(({ entryPoint, cssBundle }) =>
+    entryPoint && cssBundle ? [path.basename(cssBundle)] : []
+  );
+  return new Set(names);
+}
+
 export function bundleInputs({ inputs }: esbuild.Metafile, workingDir: string): string[] {
   return Object.keys(inputs)
     .filter(input => !isVirtualInput(input))

@@ -12,9 +12,13 @@ const versions: KeyedVersions = {
   esbuild: '0.28.2',
 };
 
-const keyOf = (config: Partial<EsBuildAdapterConfig> = {}, v: Partial<KeyedVersions> = {}) =>
+const keyOf = (
+  config: Partial<EsBuildAdapterConfig> = {},
+  v: Partial<KeyedVersions> = {},
+  dev = false
+) =>
   JSON.stringify(
-    createSharedCacheKey(resolveAdapterConfig({ plugins: [], ...config }), {
+    createSharedCacheKey(resolveAdapterConfig({ plugins: [], ...config }), dev, {
       ...versions,
       ...v,
     })
@@ -29,11 +33,10 @@ describe('createSharedCacheKey', () => {
     expect(keyOf()).toBe(baseline);
   });
 
-  it('keys the npm bundle options per mode', () => {
-    const key = createSharedCacheKey(resolveAdapterConfig({ plugins: [] }), versions);
-    expect(key.adapter).toBe(versions.adapter);
-    expect(Object.keys(key.options!)).toEqual(['esbuild', 'dev', 'prod']);
-    expect(key.options!['dev']).not.toBe(key.options!['prod']);
+  // Core only knows its own `dev`: without this, bundles of an adapter that was left on another
+  // mode stay in the cache after the mistake is fixed.
+  it("changes with the adapter's own mode", () => {
+    expect(keyOf({}, {}, true)).not.toBe(baseline);
   });
 
   it('changes with the adapter version', () => {
@@ -54,7 +57,7 @@ describe('createSharedCacheKey', () => {
 
   it('changes with the sourcemap option', () => {
     expect(keyOf({ sourcemap: true })).not.toBe(baseline);
-    expect(keyOf({ sourcemap: false })).not.toBe(baseline);
+    expect(keyOf({ sourcemap: false }, {}, true)).not.toBe(keyOf({}, {}, true));
     expect(keyOf({ sourcemap: 'external' })).not.toBe(keyOf({ sourcemap: true }));
   });
 

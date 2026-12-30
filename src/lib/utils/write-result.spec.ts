@@ -52,4 +52,27 @@ describe('writeResult', () => {
       { fileName: path.join(outdir, 'chunk.js.map'), kind: 'asset' },
     ]);
   });
+
+  // Core leaves an asset its name, so without a hash a browser could keep the old one.
+  it('names a stylesheet by its content, and its source map after it', () => {
+    const write = (css: string) =>
+      writeResult(
+        [
+          outputFile('/out/a.css', `${css}\n/*# sourceMappingURL=a.css.map */\n`),
+          outputFile('/out/a.css.map', '{}'),
+          outputFile('/out/a.js', 'entry'),
+        ],
+        outdir,
+        new Map([['a.js', { entry: 'a.js' }]]),
+        new Set(['a.css'])
+      ).map(({ fileName }) => path.basename(fileName));
+
+    const [css, map, js] = write('.a {}');
+    expect(css).toMatch(/^a-[0-9a-f]{8}\.css$/);
+    expect(map).toBe(`${css}.map`);
+    expect(js).toBe('a.js');
+    expect(fs.readFileSync(path.join(outdir, css!), 'utf8')).toContain(`sourceMappingURL=${map} `);
+    expect(write('.a {}')[0]).toBe(css);
+    expect(write('.b {}')[0]).not.toBe(css);
+  });
 });

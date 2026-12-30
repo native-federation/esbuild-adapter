@@ -406,6 +406,24 @@ describe('what counts as shared in a require()', () => {
     expect(await convert(specifier, [listed])).toBeUndefined();
   });
 
+  // Else the build is green and only the browser tells.
+  it('warns about an unlisted subpath of a listed name, and says how to fix it', async () => {
+    const requiring = path.join(ws, 'requires-subpath.js');
+    fs.writeFileSync(requiring, `module.exports = require('react/jsx-runtime');\n`);
+    const { warnings } = await esbuild.build({
+      entryPoints: [requiring],
+      bundle: true,
+      write: false,
+      format: 'esm',
+      logLevel: 'silent',
+      plugins: [createCommonJsPlugin(['react'])],
+    });
+
+    expect(warnings.map(w => w.text)).toEqual([
+      expect.stringContaining("add 'react/jsx-runtime' to 'externals'"),
+    ]);
+  });
+
   it('converts a name with a trailing slash without it', async () => {
     expect(await convert('buffer/', ['buffer'])).toBe('buffer');
     expect(await convert('buffer/', ['buffer'], 'node')).toBe('buffer');

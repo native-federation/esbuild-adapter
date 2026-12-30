@@ -69,7 +69,8 @@ const sidePlugin: Plugin = {
     build.onLoad({ filter: /.*/, namespace: 'side' }, () => ({
       contents: fs.readFileSync(abs('side.txt'), 'utf8'),
       loader: 'text',
-      watchFiles: [abs('side.txt')],
+      // esbuild takes a relative path; core only absolute ones.
+      watchFiles: ['side.txt'],
     }));
   },
 };
@@ -81,8 +82,9 @@ beforeAll(() => {
     'package.json',
     JSON.stringify({ name: 'app', version: '1.0.0', type: 'module', dependencies })
   );
+  write('tsconfig.json', JSON.stringify({ extends: './tsconfig.base.json' }));
   write(
-    'tsconfig.json',
+    'tsconfig.base.json',
     JSON.stringify({
       compilerOptions: {
         target: 'es2022',
@@ -276,12 +278,29 @@ describe('the adapter contract, through core', () => {
     );
   });
 
-  it('reports the tsconfig as an input', async () => {
+  it('reports the tsconfig and what it extends as inputs', async () => {
     const { fb } = await open();
     await fb.build();
     await fb.close();
 
-    expect([...fb.inputs].map(posix)).toContain(posix(abs('tsconfig.json')));
+    expect([...fb.inputs].map(posix)).toEqual(
+      expect.arrayContaining([posix(abs('tsconfig.json')), posix(abs('tsconfig.base.json'))])
+    );
+  });
+
+  it('names the stylesheet of an exposed module by its content in production', async () => {
+    const names = async (css: string) => {
+      write('src/a.css', css);
+      const { fb, outputPath } = await open({ dev: false });
+      await fb.build();
+      await fb.close();
+      return fs.readdirSync(abs(outputPath)).filter(file => file.endsWith('.css'));
+    };
+
+    const [first, ...others] = await names('.a { color: red; }');
+    expect(others).toEqual([]);
+    expect(first).toMatch(/-[0-9a-f]{8}\.css$/);
+    expect(await names('.a { color: blue; }')).not.toEqual([first]);
   });
 
   it('recovers from a syntax error', async () => {

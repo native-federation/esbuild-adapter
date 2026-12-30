@@ -19,6 +19,7 @@ import type {
 } from '../domain/builder-config.contract.js';
 import { createEsBuildAdapter } from './esbuild-adapter.js';
 import { normalizeBuilderOptions } from './normalize-options.js';
+import { tsConfigFiles } from '../utils/tsconfig-files.js';
 import { createChangeFilter, mappingWatchDirs } from '../utils/watch-filter.js';
 
 export interface EsBuildBuilder {
@@ -38,7 +39,8 @@ export async function runEsBuildBuilder(
   const { workspaceRoot, dev, tsConfig } = options;
   if (!tsConfig) {
     logger.warn(
-      "No tsconfig.json or jsconfig.json found, so path aliases are not resolved. Set 'tsConfig' " +
+      'No tsconfig.json or jsconfig.json found from the federation config up to the workspace ' +
+        "root, so path aliases and compiler options such as 'jsx' are not applied. Set 'tsConfig' " +
         'if the project has one.'
     );
   }
@@ -73,6 +75,7 @@ export async function runEsBuildBuilder(
     return { federationInfo: fb.federationInfo, externals, options, close: () => fb.close() };
   }
 
+  const configFiles = new Set(tsConfig ? tsConfigFiles(tsConfig) : []);
   const linkedDirs = linkedSharedDirs(fb.config);
   if (linkedDirs.length && !options.watchLinkedDeps) {
     logger.notice(
@@ -123,7 +126,7 @@ export async function runEsBuildBuilder(
       pendingChanges.clear();
       watcher.clear();
 
-      if (files.some(file => path.resolve(file) === tsConfig)) {
+      if (files.some(file => configFiles.has(path.resolve(file)))) {
         logger.warn('The tsconfig changed. Restart the build to apply it.');
       }
 

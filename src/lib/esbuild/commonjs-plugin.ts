@@ -37,8 +37,14 @@ export function createCommonJsPlugin(bareImports: readonly string[]): Plugin {
         if (kind !== 'require-call') return undefined;
         const name = withoutTrailingSlash(path);
         // esbuild externalizes builtins on node without them being listed.
-        const isExternal = isListed(name) || (platform === 'node' && isBuiltin(path));
-        return isExternal ? { path: name, namespace: NAMESPACE } : undefined;
+        if (isListed(name) || (platform === 'node' && isBuiltin(path))) {
+          return { path: name, namespace: NAMESPACE };
+        }
+        if (!bareImports.some(bare => matchesName(name, bare))) return undefined;
+        const text =
+          `require('${name}') will throw when it runs, as '${name}' is not shared. If the page ` +
+          `provides it, add '${name}' to 'externals' in the federation config.`;
+        return { path: name, external: true, warnings: [{ text }] };
       });
     },
   };

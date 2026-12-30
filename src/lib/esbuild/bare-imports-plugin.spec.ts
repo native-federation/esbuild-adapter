@@ -17,7 +17,11 @@ async function bundle(contents: string, loader: 'js' | 'css', plugins: esbuild.P
     metafile: true,
     format: 'esm',
     outdir: '/out',
-    plugins: [...plugins, createBareImportsPlugin(['react', 'buffer', '@org/*']), resolved],
+    plugins: [
+      ...plugins,
+      createBareImportsPlugin(['react', 'buffer', '@org/*', '/assets/*', '*.png']),
+      resolved,
+    ],
   });
   return {
     text: outputFiles[0]!.text,
@@ -57,6 +61,17 @@ describe('createBareImportsPlugin', () => {
     expect(inlined).toEqual(['react/style.css']);
     expect(text).not.toContain('@import');
   });
+
+  // Such a path is served as it is, unlike a package name, which a browser can't look up from CSS.
+  it.each(['/assets/x.svg', './x.png'])(
+    'leaves the external path %s in a stylesheet',
+    async url => {
+      const { text, inlined } = await bundle(`.a { background: url(${url}); }`, 'css');
+
+      expect(inlined).toEqual([]);
+      expect(text).toContain(`url(${url})`);
+    }
+  );
 
   it('lets a plugin before it redirect a shared name', async () => {
     const redirect: esbuild.Plugin = {

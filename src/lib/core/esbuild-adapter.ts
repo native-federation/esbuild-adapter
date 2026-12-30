@@ -11,15 +11,17 @@ import type {
   EsBuildAdapterOptions,
 } from '../domain/adapter-config.contract.js';
 import { sharedBuildOptions, sourceBuildOptions } from '../esbuild/build-options.js';
-import { bundleInputs, classifyOutputs } from '../esbuild/bundle-result.js';
+import { bundleInputs, classifyOutputs, entryStylesheets } from '../esbuild/bundle-result.js';
 import { resolveAdapterConfig } from '../esbuild/resolve-config.js';
 import { createSharedCacheKey } from '../esbuild/shared-cache-key.js';
 import { recordWatchFiles } from '../esbuild/watch-files.js';
+import { tsConfigFiles } from '../utils/tsconfig-files.js';
 import { writeResult } from '../utils/write-result.js';
 
 interface CachedContext {
   ctx: esbuild.BuildContext;
   outNames: string[];
+  hashStylesheets: boolean;
   outdir: string;
   watchFiles: Set<string>;
 }
@@ -31,6 +33,7 @@ export function createEsBuildAdapter(
   const workspaceRoot = path.resolve(options.workspaceRoot);
   const tsConfig = options.tsConfig && path.resolve(workspaceRoot, options.tsConfig);
   const resolved = resolveAdapterConfig(config);
+  const configFiles = tsConfig ? tsConfigFiles(tsConfig) : [];
   const contexts = new Map<string, CachedContext>();
   let generation = 0;
 
@@ -62,7 +65,9 @@ export function createEsBuildAdapter(
     const watchFiles = new Set<string>();
     const ctx = await esbuild.context({
       ...buildOptions,
-      plugins: recordWatchFiles(buildOptions.plugins ?? [], file => watchFiles.add(file)),
+      plugins: recordWatchFiles(buildOptions.plugins ?? [], file =>
+        watchFiles.add(path.resolve(workspaceRoot, file))
+      ),
     });
     // A host may dispose() while setup is in flight; a context created after that would never be
     // disposed and keep the process alive.
@@ -74,6 +79,7 @@ export function createEsBuildAdapter(
     contexts.set(name, {
       ctx,
       outNames: request.entryPoints.map(ep => ep.outName),
+      hashStylesheets: request.kind !== 'shared' && !options.dev,
       outdir: request.outdir,
       watchFiles,
     });
@@ -107,17 +113,22 @@ export function createEsBuildAdapter(
     }
 
     const metafile = result.metafile!;
-    const inputs = [...bundleInputs(metafile, workspaceRoot), ...bundle.watchFiles];
-    if (tsConfig) inputs.push(tsConfig);
+    const inputs = [...bundleInputs(metafile, workspaceRoot), ...bundle.watchFiles, ...configFiles];
     return {
       outputs: writeResult(
         result.outputFiles ?? [],
         bundle.outdir,
-        classifyOutputs(metafile, bundle.outNames)
+        classifyOutputs(metafile, bundle.outNames),
+        bundle.hashStylesheets ? entryStylesheets(metafile) : undefined
       ),
       inputs: [...new Set(inputs)],
     };
   };
 
-  return { sharedCacheKey: createSharedCacheKey(resolved), setup, build, dispose };
+  return {
+    sharedCacheKey: createSharedCacheKey(resolved, options.dev ?? false),
+    setup,
+    build,
+    dispose,
+  };
 }

@@ -23,25 +23,24 @@ export function readKeyedVersions(): KeyedVersions {
   };
 }
 
-// Keyed on the adapter-derived npm bundle options for both modes, so any new option reaches the
-// key by default. Plugins are reduced to their name: the rest is behaviour or per-process state.
+// Keyed on the adapter-derived npm bundle options, so any new option reaches the key by default.
+// They include the adapter's own `dev`, which core can't see when it differs from its own. Plugins are reduced to their name: the rest is behaviour or per-process state.
 export function createSharedCacheKey(
   config: ResolvedAdapterConfig,
+  dev: boolean,
   versions: KeyedVersions = readKeyedVersions()
 ): SharedCacheKey {
-  const optionsFor = (dev: boolean) => {
-    const { plugins, fileReplacements, ...options } = sharedPackageOptions(config, dev);
-    return stableStringify({
-      ...options,
-      plugins: plugins.map(p => p.name),
-      // As entries: their order decides which replacement wins, and stableStringify sorts keys.
-      fileReplacements: Object.entries(fileReplacements),
-    });
-  };
+  const { plugins, fileReplacements, ...options } = sharedPackageOptions(config, dev);
+  const build = stableStringify({
+    ...options,
+    plugins: plugins.map(p => p.name),
+    // As entries: their order decides which replacement wins, and stableStringify sorts keys.
+    fileReplacements: Object.entries(fileReplacements),
+  });
 
   return {
     adapter: versions.adapter,
-    options: { esbuild: versions.esbuild, dev: optionsFor(true), prod: optionsFor(false) },
+    options: { esbuild: versions.esbuild, build },
   };
 }
 

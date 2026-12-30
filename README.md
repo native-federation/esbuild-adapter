@@ -58,20 +58,22 @@ if (!dev) await federation.close();
 
 The resulting `remoteEntry.json` is loaded at runtime by the [orchestrator](https://native-federation.com/docs/v4/orchestrator/). The [Getting Started](https://native-federation.com/docs/v4/adapters/esbuild/getting-started/) guide walks through a complete React remote and host page, and the [playground](https://github.com/native-federation/playground) has runnable examples.
 
-`tsConfig` defaults to the nearest `tsconfig.json` or `jsconfig.json`, from the folder of the federation config up to the workspace root. Core and esbuild both read path aliases from it; without one, aliases are not resolved. In watch mode, restart the build after changing it.
+`tsConfig` defaults to the nearest `tsconfig.json` or `jsconfig.json`, from the folder of the federation config up to the workspace root. Core and esbuild both read path aliases from it; without one, aliases and compiler options such as `jsx` are not applied. In watch mode, restart the build after changing it or a file it extends.
 
 ## Migrating from v4
 
 The federation config changes with core 5. Core names the replacement when it finds an old option, and its [migration guide](https://native-federation.com/docs/v5/migration) covers them all. In this package:
 
-| v4                                              | v5                                                                                                                     |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `REACT_SKIP_LIST`, `ESBUILD_SKIP_LIST`          | Remove them. Core only shares the subpaths of a package that your code imports.                                        |
-| `reactFrameworkPlugin()`, `needsCommonJsPlugin` | Remove them, they had no effect.                                                                                       |
-| Option `projectName`                            | Set `name` in the federation config.                                                                                   |
-| Option `packageJson`                            | Name the file in the federation config: `fromPackageJson('package.json')`.                                             |
-| Option `cacheExternalArtifacts: false`          | Delete the cache folder to rebuild the shared packages.                                                                |
-| `createEsBuildAdapter(config)`                  | `createEsBuildAdapter(config, { workspaceRoot, dev, tsConfig })`, with the same values that core and its analyzer get. |
+| v4                                                                    | v5                                                                                                                     |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `REACT_SKIP_LIST`, `ESBUILD_SKIP_LIST`                                | Remove them. Core only shares the subpaths of a package that your code imports.                                        |
+| `reactFrameworkPlugin()`, `needsCommonJsPlugin`                       | Remove them, they had no effect.                                                                                       |
+| Option `projectName`                                                  | Set `name` in the federation config.                                                                                   |
+| Option `packageJson`                                                  | Name the file in the federation config: `fromPackageJson('package.json')`.                                             |
+| Option `cacheExternalArtifacts: false`                                | Delete the cache folder to rebuild the shared packages.                                                                |
+| A tsconfig above the workspace root, or only next to the source files | Pass it as `tsConfig`; esbuild no longer looks for one per file.                                                       |
+| `externals: ['react']` also covering a `require('react/jsx-runtime')` | List the subpath too: `externals: ['react', 'react/jsx-runtime']`. The build warns about a missing one.                |
+| `createEsBuildAdapter(config)`                                        | `createEsBuildAdapter(config, { workspaceRoot, dev, tsConfig })`, with the same values that core and its analyzer get. |
 
 Use orchestrator 5 in the host, and update hosts before remotes: orchestrator 4 does not support v5 remotes. A v5 host loads v4 remotes with the converter:
 

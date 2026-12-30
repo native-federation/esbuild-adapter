@@ -9,15 +9,20 @@ const SCRIPT_IMPORTS = new Set<ImportKind>([
 ]);
 
 // Instead of esbuild's `external`, which also covers `@import` and `url()` in a stylesheet: no
-// import map resolves those. Like `external`, it goes after the user's plugins.
+// import map resolves a package name there, only a path such as `/assets/*` can stay. Like
+// `external`, it goes after the user's plugins.
 export function createBareImportsPlugin(bareImports: readonly string[]): Plugin {
+  const paths = bareImports.filter(bare => /^[./*]/.test(bare));
+
   return {
     name: 'nf-bare-imports',
     setup(build) {
       build.onResolve({ filter: /.*/ }, ({ kind, path }) => {
-        if (!SCRIPT_IMPORTS.has(kind)) return undefined;
+        if (kind === 'entry-point') return undefined;
         const name = withoutTrailingSlash(path);
-        return bareImports.some(bare => matchesName(name, bare))
+        return (SCRIPT_IMPORTS.has(kind) ? bareImports : paths).some(bare =>
+          matchesName(name, bare)
+        )
           ? { path: name, external: true }
           : undefined;
       });
