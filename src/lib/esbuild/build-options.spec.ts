@@ -1,7 +1,9 @@
+import { execFileSync } from 'child_process';
 import * as esbuild from 'esbuild';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as url from 'url';
 import type { NFBuildAdapterOptions } from '@softarc/native-federation/domain';
 import type { EsBuildAdapterConfig } from '../domain/adapter-config.contract.js';
 import { sharedBuildOptions, sharedPackageOptions, sourceBuildOptions } from './build-options.js';
@@ -246,14 +248,17 @@ describe('sourceBuildOptions', () => {
         '/workspace'
       ).options.plugins!.map(p => p.name);
 
-    expect(names({})).toEqual(['user']);
+    // User plugins keep the first say on a require(), as they had before the CommonJS plugin.
+    expect(names({})).toEqual(['commonjs-stubs', 'user', 'commonjs']);
     expect(names({ '/workspace/libs/ui/index.ts': '@fixture/ui' })).toEqual([
+      'commonjs-stubs',
       'nf-shared-mappings',
       'user',
+      'commonjs',
     ]);
   });
 
-  it('applies neither file replacements nor the CommonJS plugin', () => {
+  it('applies no file replacements', () => {
     const req = request({ kind: 'exposed' });
     const { options, entryPoints } = sourceBuildOptions(
       req,
@@ -263,6 +268,123 @@ describe('sourceBuildOptions', () => {
 
     expect(entryFiles(options)).toEqual(['/workspace/node_modules/foo/index.js']);
     expect(entryPoints).toBe(req.entryPoints);
-    expect(options.plugins).toEqual([]);
+  });
+
+  // `legacy-*` are CommonJS packages that aren't shared, so they are inlined.
+  describe('require() in an inlined CommonJS package', () => {
+    let root: string;
+
+    const write = (file: string, contents: string) => {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), contents);
+    };
+
+    beforeAll(() => {
+      root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nf-esbuild-source-')));
+      for (const name of ['shared-lib', '@fixture/ui', 'dotted.js']) {
+        write(
+          `node_modules/${name}/package.json`,
+          JSON.stringify({ name, exports: { '.': './index.mjs' } })
+        );
+        write(`node_modules/${name}/index.mjs`, `export const v = '${name}';\n`);
+      }
+      write('node_modules/legacy-shared/index.js', `exports.v = require('shared-lib').v;\n`);
+      write('node_modules/legacy-mapping/index.js', `exports.v = require('@fixture/ui').v;\n`);
+      write(
+        'node_modules/legacy-optional/index.js',
+        `exports.v = 'fallback';\ntry { exports.v = require('shared-lib/sub').v; } catch {}\n`
+      );
+      write('node_modules/legacy-dotted/index.js', `exports.v = require('dotted.js').v;\n`);
+      write(
+        'node_modules/legacy-readline/index.js',
+        `exports.v = 'fallback';\ntry { exports.v = typeof require('readline/promises').Readline; } catch {}\n`
+      );
+      write('node_modules/legacy-node/index.js', `exports.v = require('path').posix.sep;\n`);
+    });
+
+    afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+    // In its own process: Vitest has a global `require`, which esbuild's shim would use.
+    async function run(
+      legacy: string,
+      overrides: Partial<NFBuildAdapterOptions> = {},
+      config: Partial<EsBuildAdapterConfig> = {}
+    ): Promise<string> {
+      write('src/exposed.ts', `import legacy from '${legacy}';\nconsole.log(legacy.v);\n`);
+      const { options } = sourceBuildOptions(
+        request({
+          kind: 'exposed',
+          entryPoints: [{ fileName: path.join(root, 'src/exposed.ts'), outName: 'exposed.js' }],
+          external: ['shared-lib', '@fixture/ui', 'dotted.js'],
+          mappedPaths: { [path.join(root, 'libs/ui/index.ts')]: '@fixture/ui' },
+          outdir: path.join(root, 'dist'),
+          ...overrides,
+        }),
+        resolve(config),
+        root
+      );
+      const { outputFiles } = await esbuild.build({ ...options, logLevel: 'silent' });
+      write('dist/exposed.mjs', outputFiles!.find(f => f.path.endsWith('.js'))!.text);
+
+      const runner = path.join(root, 'runner.mjs');
+      const built = url.pathToFileURL(path.join(root, 'dist/exposed.mjs')).href;
+      fs.writeFileSync(runner, `await import(${JSON.stringify(built)});\n`);
+      return execFileSync(process.execPath, [runner], { encoding: 'utf8', stdio: 'pipe' }).trim();
+    }
+
+    it.each([true, false])('gives it a shared package (dev=%s)', async dev => {
+      expect(await run('legacy-shared', { dev })).toBe('shared-lib');
+    });
+
+    it('gives it a shared mapping', async () => {
+      expect(await run('legacy-mapping')).toBe('@fixture/ui');
+    });
+
+    it('gives it a builtin on node', async () => {
+      expect(await run('legacy-node', { platform: 'node' })).toBe('/');
+    });
+
+    it('gives it a builtin that esbuild does not know', async () => {
+      expect(await run('legacy-readline', { platform: 'node' })).toBe('function');
+    });
+
+    // e.g. `chart.js`, which such a hook would read as a file.
+    it('keeps the internal modules out of the hooks of a user plugin', async () => {
+      const seen: string[] = [];
+      const user: esbuild.Plugin = {
+        name: 'user',
+        setup(build) {
+          build.onResolve({ filter: /.*/ }, args => void seen.push(args.path));
+          build.onLoad({ filter: /\.[jt]sx?$/ }, args => ({
+            contents: fs.readFileSync(args.path, 'utf8'),
+            loader: 'ts',
+          }));
+        },
+      };
+
+      expect(await run('legacy-dotted', {}, { plugins: [user] })).toBe('dotted.js');
+      expect(seen).toContain('dotted.js');
+      expect(seen.filter(p => p.startsWith('esm:'))).toEqual([]);
+    });
+
+    // As an import, the missing subpath would stop the whole module from loading.
+    it('leaves an unlisted subpath to fail when it is required', async () => {
+      expect(await run('legacy-optional')).toBe('fallback');
+    });
+
+    it('lets a user plugin answer the require() first', async () => {
+      const user: esbuild.Plugin = {
+        name: 'user',
+        setup(build) {
+          build.onResolve({ filter: /^shared-lib$/ }, ({ kind }) =>
+            kind === 'require-call' ? { path: 'own', namespace: 'user' } : undefined
+          );
+          build.onLoad({ filter: /.*/, namespace: 'user' }, () => ({
+            contents: `exports.v = 'from the user plugin';`,
+          }));
+        },
+      };
+      expect(await run('legacy-shared', {}, { plugins: [user] })).toBe('from the user plugin');
+    });
   });
 });

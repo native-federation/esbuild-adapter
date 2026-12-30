@@ -2,7 +2,7 @@ import type * as esbuild from 'esbuild';
 import * as path from 'path';
 import type { EntryPoint, NFBuildAdapterOptions } from '@softarc/native-federation/domain';
 import type { ResolvedAdapterConfig } from './resolve-config.js';
-import { createCommonJsPlugin } from './commonjs-plugin.js';
+import { createCommonJsPlugin, createCommonJsStubsPlugin } from './commonjs-plugin.js';
 import { createSharedMappingsPlugin } from './shared-mappings-plugin.js';
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mjs', '.js', '.cjs'];
@@ -32,8 +32,13 @@ export function sourceBuildOptions(
     tsconfig: request.tsConfigPath,
     resolveExtensions: withDefaults(SOURCE_EXTENSIONS, config.resolveExtensions),
     plugins: [
+      createCommonJsStubsPlugin(),
       ...(hasMappings ? [createSharedMappingsPlugin(request.mappedPaths)] : []),
+      // Before the CommonJS plugin, so a user plugin can still answer a require() itself.
       ...config.plugins,
+      // An import of a subpath that isn't shared would keep the whole module from loading, also
+      // when the require() is optional.
+      createCommonJsPlugin(request.external, { subpaths: false }),
     ],
   };
   return { options, entryPoints: request.entryPoints };
