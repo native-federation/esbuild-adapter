@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import * as esbuild from 'esbuild';
-import type { ExternalsCacheKey } from '@softarc/native-federation/domain';
+import type { SharedCacheKey } from '@softarc/native-federation/domain';
 import type { ResolvedAdapterConfig } from './resolve-config.js';
 import { sharedPackageOptions } from './build-options.js';
 
@@ -23,25 +23,24 @@ export function readKeyedVersions(): KeyedVersions {
   };
 }
 
-// Keyed on the adapter-derived npm bundle options for both modes, so any new option reaches the
-// key by default. Plugins are reduced to their name: the rest is behaviour or per-process state.
-export function createExternalsCacheKey(
+// Built from the options themselves, so a new one reaches the key by default, as does the adapter's
+// `dev`: core only knows its own. Of a plugin only the name counts, the rest is behaviour or state.
+export function createSharedCacheKey(
   config: ResolvedAdapterConfig,
+  dev: boolean,
   versions: KeyedVersions = readKeyedVersions()
-): ExternalsCacheKey {
-  const optionsFor = (dev: boolean) => {
-    const { plugins, fileReplacements, ...options } = sharedPackageOptions(config, dev);
-    return stableStringify({
-      ...options,
-      plugins: plugins.map(p => p.name),
-      // As entries: their order decides which replacement wins, and stableStringify sorts keys.
-      fileReplacements: Object.entries(fileReplacements),
-    });
-  };
+): SharedCacheKey {
+  const { plugins, fileReplacements, ...options } = sharedPackageOptions(config, dev);
+  const build = stableStringify({
+    ...options,
+    plugins: plugins.map(p => p.name),
+    // As entries: their order decides which replacement wins, and stableStringify sorts keys.
+    fileReplacements: Object.entries(fileReplacements),
+  });
 
   return {
     adapter: versions.adapter,
-    options: { esbuild: versions.esbuild, dev: optionsFor(true), prod: optionsFor(false) },
+    options: { esbuild: versions.esbuild, build },
   };
 }
 

@@ -1,12 +1,5 @@
-import {
-  buildForFederation,
-  createFederationCache,
-  type FederationInfo,
-  getExternals,
-  normalizeFederationOptions,
-  rebuildForFederation,
-  setBuildAdapter,
-} from '@softarc/native-federation';
+import * as path from 'path';
+import { federationBuilder, type FederationInfo } from '@softarc/native-federation';
 import {
   AbortedError,
   createNfWatcher,
@@ -18,15 +11,16 @@ import {
   syncNfFileWatcher,
   type NfFileWatcher,
 } from '@softarc/native-federation/internal';
+import { typescriptAnalyzer } from '@softarc/native-federation-typescript-analyzer';
 
 import type {
   EsBuildBuilderOptions,
   NormalizedEsBuildBuilderOptions,
 } from '../domain/builder-config.contract.js';
-import type { EsbuildBundlerCache } from '../domain/adapter-context.contract.js';
 import { createEsBuildAdapter } from './esbuild-adapter.js';
 import { normalizeBuilderOptions } from './normalize-options.js';
-import { createChangeFilter, mappingWatchDirs } from '../utils/watch-filter.js';
+import { tsConfigFiles } from '../utils/tsconfig-files.js';
+import { createChangeFilter, hasNodeModules, withoutWorkspaceRoot } from '../utils/watch-filter.js';
 
 export interface EsBuildBuilder {
   federationInfo: FederationInfo;
@@ -39,57 +33,59 @@ export async function runEsBuildBuilder(
   federationConfigPath: string,
   rawOptions: EsBuildBuilderOptions
 ): Promise<EsBuildBuilder> {
-  const options = normalizeBuilderOptions(rawOptions);
+  const options = normalizeBuilderOptions(rawOptions, federationConfigPath);
   setLogLevel(options.verbose ? 'verbose' : 'info');
 
-  const adapter = createEsBuildAdapter(options.adapterConfig, {
-    workspaceRoot: options.workspaceRoot,
-  });
-  setBuildAdapter(adapter);
+  const { workspaceRoot, dev, tsConfig } = options;
+  if (!tsConfig) {
+    logger.warn(
+      'No tsconfig.json or jsconfig.json found from the federation config up to the workspace ' +
+        "root, so path aliases and compiler options such as 'jsx' are not applied. Set 'tsConfig' " +
+        'if the project has one.'
+    );
+  }
 
-  const bundlerCache: EsbuildBundlerCache = new Map<string, unknown>();
-
-  const normalized = await normalizeFederationOptions(
-    {
-      projectName: options.projectName,
-      workspaceRoot: options.workspaceRoot,
+  const fb = await federationBuilder.init({
+    options: {
+      workspaceRoot,
       outputPath: options.outputPath,
       federationConfig: federationConfigPath,
-      tsConfig: options.tsConfig,
-      watch: options.watch,
-      watchLinkedDeps: options.watchLinkedDeps,
-      dev: options.dev,
       entryPoints: options.entryPoints,
-      packageJson: options.packageJson,
-      cacheExternalArtifacts: options.cacheExternalArtifacts,
+      dev,
+      cacheRoot: options.cachePath,
+      analyzer: typescriptAnalyzer({ tsConfig }),
     },
-    createFederationCache(options.cachePath, bundlerCache)
-  );
+    adapter: createEsBuildAdapter(options.adapterConfig, { workspaceRoot, dev, tsConfig }),
+  });
+  const externals = [...fb.bareImports];
 
-  const externals = getExternals(normalized.config);
-
-  let federationInfo: FederationInfo;
-  try {
-    federationInfo = await buildForFederation(normalized.config, normalized.options, externals);
-  } catch (error) {
-    logger.error((error as Error)?.message ?? 'Building the federation artifacts failed');
-    await adapter.dispose();
-    throw error;
-  }
+  const firstBuild = async (watcher?: NfFileWatcher) => {
+    try {
+      await fb.build({ watcher });
+    } catch (error) {
+      logger.error(messageOf(error));
+      await watcher?.close();
+      await fb.close();
+      throw error;
+    }
+  };
 
   if (!options.watch) {
-    return {
-      federationInfo,
-      externals,
-      options,
-      close: () => adapter.dispose(),
-    };
+    await firstBuild();
+    return { federationInfo: fb.federationInfo, externals, options, close: () => fb.close() };
   }
 
-  const linkedDirs = linkedSharedDirs(normalized.config, normalized.options);
+  const configFiles = new Set(tsConfig ? tsConfigFiles(tsConfig) : []);
+  const linkedDirs = linkedSharedDirs(fb.config);
+  if (linkedDirs.length && !options.watchLinkedDeps) {
+    logger.notice(
+      `Shared packages linked from ${linkedDirs.join(', ')} are not watched. Set ` +
+        "'watchLinkedDeps' to rebuild when they change."
+    );
+  }
   const isIgnored = createChangeFilter({
-    workspaceRoot: normalized.options.workspaceRoot,
-    outputPath: normalized.options.outputPath,
+    workspaceRoot,
+    outputPath: options.outputPath,
     cachePath: options.cachePath,
   });
 
@@ -97,6 +93,7 @@ export async function runEsBuildBuilder(
   const pendingChanges = new Set<string>();
   let lastRebuild: Promise<unknown> = Promise.resolve();
   let closing: Promise<void> | undefined;
+  let started = false;
   let closed = false;
 
   const watcher: NfFileWatcher = createNfWatcher({
@@ -104,15 +101,24 @@ export async function runEsBuildBuilder(
     onChange: changedPath => {
       if (closed || isIgnored(changedPath)) return;
       pendingChanges.add(changedPath);
-      lastRebuild = rebuildQueue.track(rebuild);
+      if (started) lastRebuild = rebuildQueue.track(rebuild);
     },
   });
+  const syncWatcher = () =>
+    syncNfFileWatcher(watcher, fb.inputs, options.watchLinkedDeps ? linkedDirs : []);
 
-  // Also covers files created in a mapping lib after the last build.
-  watcher.addPaths(
-    mappingWatchDirs(sharedMappingDirs(normalized.config), normalized.options.workspaceRoot)
+  // Before the first build, so a save during it isn't lost. The folders also cover files created
+  // later on; the files themselves are for one whose folder isn't watched.
+  const exposed = Object.values(fb.config.exposes).map(({ file }) =>
+    path.resolve(workspaceRoot, file)
   );
-  syncNfFileWatcher(watcher, bundlerCache, linkedDirs);
+  const exposedDirs = exposed.map(file => path.dirname(file)).filter(dir => !hasNodeModules(dir));
+  const sourceDirs = [...sharedMappingDirs(fb.config), ...exposedDirs];
+  watcher.addPaths([...withoutWorkspaceRoot(sourceDirs, workspaceRoot), ...exposed]);
+  await firstBuild(watcher);
+  syncWatcher();
+  started = true;
+  if (pendingChanges.size > 0) lastRebuild = rebuildQueue.track(rebuild);
 
   async function rebuild(signal: AbortSignal) {
     let files: string[] = [];
@@ -123,16 +129,15 @@ export async function runEsBuildBuilder(
 
       files = [...pendingChanges];
       pendingChanges.clear();
+      watcher.clear();
 
-      federationInfo = await rebuildForFederation(
-        normalized.config,
-        normalized.options,
-        externals,
-        files,
-        signal
-      );
+      if (files.some(file => configFiles.has(path.resolve(file)))) {
+        logger.warn('The tsconfig changed. Restart the build to apply it.');
+      }
 
-      syncNfFileWatcher(watcher, bundlerCache, linkedDirs);
+      await fb.build({ modifiedFiles: files, signal, watcher });
+
+      syncWatcher();
       logger.info('Federation rebuild done.');
       return { success: true };
     } catch (error) {
@@ -144,7 +149,7 @@ export async function runEsBuildBuilder(
         logger.verbose('Rebuild was canceled: ' + error.message);
         return { success: false, cancelled: true };
       }
-      logger.error('Federation rebuild failed!');
+      logger.error(`Federation rebuild failed: ${messageOf(error)}`);
       if (options.verbose) console.error(error);
       return { success: false };
     }
@@ -152,7 +157,7 @@ export async function runEsBuildBuilder(
 
   return {
     get federationInfo() {
-      return federationInfo;
+      return fb.federationInfo;
     },
     externals,
     options,
@@ -162,12 +167,14 @@ export async function runEsBuildBuilder(
         rebuildQueue.dispose();
         await lastRebuild;
         await watcher.close();
-        await adapter.dispose();
+        await fb.close();
       })();
       return closing;
     },
   };
 }
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {

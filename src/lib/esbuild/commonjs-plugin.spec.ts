@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as url from 'url';
-import { createCommonJsPlugin, createExternalMatcher } from './commonjs-plugin.js';
+import { createCommonJsPlugin } from './commonjs-plugin.js';
 
 /**
  * Fake packages in a throwaway node_modules:
@@ -377,28 +377,42 @@ describe('require() of a shared package', () => {
   });
 });
 
-describe('createExternalMatcher', () => {
-  const isExternal = createExternalMatcher(['react', '@scope/pkg', 'rxjs/*']);
+describe('what counts as shared in a require()', () => {
+  const convert = async (specifier: string, bareImports: string[], platform?: 'node') => {
+    const requiring = path.join(ws, 'requires-name.js');
+    fs.writeFileSync(requiring, `module.exports = require('${specifier}');\n`);
+    const code = await bundle([requiring], [createCommonJsPlugin(bareImports)], {
+      platform,
+      external: [specifier, ...bareImports],
+    });
+    return /from "([^"]+)"/.exec(code)?.[1];
+  };
 
-  it.each(['react', 'react/jsx-runtime', '@scope/pkg', '@scope/pkg/sub', 'rxjs/operators'])(
-    'matches %s',
-    specifier => {
-      expect(isExternal(specifier)).toBe(true);
-    }
-  );
+  it.each([
+    ['react', 'react'],
+    ['@scope/pkg', '@scope/pkg'],
+    ['rxjs/operators', 'rxjs/*'],
+    ['react/jsx-runtime', 'react/jsx-runtime'],
+  ])('converts %s with %s listed', async (specifier, listed) => {
+    expect(await convert(specifier, [listed])).toBe(specifier);
+  });
 
-  it.each(['react-dom', 'reactive', '@scope/other', '@scope', 'rxjs', './react'])(
-    'does not match %s',
-    specifier => {
-      expect(isExternal(specifier)).toBe(false);
-    }
-  );
+  // An unlisted subpath may be optional: as an import it would keep the whole file from loading.
+  it.each([
+    ['react/jsx-runtime', 'react'],
+    ['react-dom', 'react'],
+    ['rxjs', 'rxjs/*'],
+  ])('leaves %s with only %s listed', async (specifier, listed) => {
+    expect(await convert(specifier, [listed])).toBeUndefined();
+  });
 
-  it('matches only listed names without subpaths', () => {
-    const isListed = createExternalMatcher(['react', 'rxjs/*'], { subpaths: false });
+  it('converts a name with a trailing slash without it', async () => {
+    expect(await convert('buffer/', ['buffer'])).toBe('buffer');
+    expect(await convert('buffer/', ['buffer'], 'node')).toBe('buffer');
+  });
 
-    expect(isListed('react')).toBe(true);
-    expect(isListed('rxjs/operators')).toBe(true);
-    expect(isListed('react/jsx-runtime')).toBe(false);
+  // `buffer/` asks for the npm package, so it must not turn into Node's own.
+  it('does not take a trailing slash for a builtin on node', async () => {
+    expect(await convert('buffer/', [], 'node')).toBeUndefined();
   });
 });

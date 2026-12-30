@@ -4,22 +4,21 @@ import { describe, expect, it } from 'vitest';
 import type { EsBuildAdapterConfig } from '../domain/adapter-config.contract.js';
 import type { NfFrameworkPlugin } from '../domain/framework-plugin.contract.js';
 import { createEsBuildAdapter } from '../core/esbuild-adapter.js';
-import { reactFrameworkPlugin } from '../frameworks/react.js';
 import { resolveAdapterConfig } from './resolve-config.js';
-import {
-  createExternalsCacheKey,
-  readKeyedVersions,
-  type KeyedVersions,
-} from './externals-cache-key.js';
+import { createSharedCacheKey, readKeyedVersions, type KeyedVersions } from './shared-cache-key.js';
 
 const versions: KeyedVersions = {
   adapter: '@softarc/native-federation-esbuild@4.2.0',
   esbuild: '0.28.2',
 };
 
-const keyOf = (config: Partial<EsBuildAdapterConfig> = {}, v: Partial<KeyedVersions> = {}) =>
+const keyOf = (
+  config: Partial<EsBuildAdapterConfig> = {},
+  v: Partial<KeyedVersions> = {},
+  dev = false
+) =>
   JSON.stringify(
-    createExternalsCacheKey(resolveAdapterConfig({ plugins: [], ...config }), {
+    createSharedCacheKey(resolveAdapterConfig({ plugins: [], ...config }), dev, {
       ...versions,
       ...v,
     })
@@ -27,18 +26,17 @@ const keyOf = (config: Partial<EsBuildAdapterConfig> = {}, v: Partial<KeyedVersi
 
 const plugin = (name: string): esbuild.Plugin => ({ name, setup: () => {} });
 
-describe('createExternalsCacheKey', () => {
+describe('createSharedCacheKey', () => {
   const baseline = keyOf();
 
   it('is stable for identical inputs', () => {
     expect(keyOf()).toBe(baseline);
   });
 
-  it('keys the npm bundle options per mode', () => {
-    const key = createExternalsCacheKey(resolveAdapterConfig({ plugins: [] }), versions);
-    expect(key.adapter).toBe(versions.adapter);
-    expect(Object.keys(key.options!)).toEqual(['esbuild', 'dev', 'prod']);
-    expect(key.options!['dev']).not.toBe(key.options!['prod']);
+  // Core only knows its own `dev`: without this, bundles of an adapter that was left on another
+  // mode stay in the cache after the mistake is fixed.
+  it("changes with the adapter's own mode", () => {
+    expect(keyOf({}, {}, true)).not.toBe(baseline);
   });
 
   it('changes with the adapter version', () => {
@@ -59,7 +57,7 @@ describe('createExternalsCacheKey', () => {
 
   it('changes with the sourcemap option', () => {
     expect(keyOf({ sourcemap: true })).not.toBe(baseline);
-    expect(keyOf({ sourcemap: false })).not.toBe(baseline);
+    expect(keyOf({ sourcemap: false }, {}, true)).not.toBe(keyOf({}, {}, true));
     expect(keyOf({ sourcemap: 'external' })).not.toBe(keyOf({ sourcemap: true }));
   });
 
@@ -131,16 +129,14 @@ describe('createExternalsCacheKey', () => {
   });
 });
 
-describe('createExternalsCacheKey with frameworks', () => {
+describe('createSharedCacheKey with frameworks', () => {
   const fw: NfFrameworkPlugin = {
     name: 'fw',
     fileReplacements: { prod: { 'node_modules/foo/index.js': 'node_modules/foo/prod.js' } },
   };
 
   it('is stable across separate preset instances', () => {
-    expect(keyOf({ frameworks: [reactFrameworkPlugin()] })).toBe(
-      keyOf({ frameworks: [reactFrameworkPlugin()] })
-    );
+    expect(keyOf({ frameworks: [{ ...fw }] })).toBe(keyOf({ frameworks: [{ ...fw }] }));
   });
 
   it('changes when a preset with replacements is removed', () => {
@@ -156,13 +152,6 @@ describe('createExternalsCacheKey with frameworks', () => {
     ).not.toBe(keyOf({ frameworks: [fw] }));
   });
 
-  // CommonJS interop is always on, so the deprecated flag must not invalidate externals.
-  it('ignores needsCommonJsPlugin', () => {
-    expect(keyOf({ frameworks: [{ name: 'fw', needsCommonJsPlugin: true }] })).toBe(
-      keyOf({ frameworks: [{ name: 'fw' }] })
-    );
-  });
-
   it('changes with framework resolveExtensions and esbuildPlugins', () => {
     const base = keyOf({ frameworks: [{ name: 'fw' }] });
     expect(keyOf({ frameworks: [{ name: 'fw', resolveExtensions: ['.vue'] }] })).not.toBe(base);
@@ -176,12 +165,14 @@ describe('createExternalsCacheKey with frameworks', () => {
     );
   });
 
-  // The React preset adds nothing, so dropping or adding it keeps the shared externals.
-  it('keys the adapter alike with or without frameworks or the React preset', () => {
+  it('keys the adapter alike without frameworks or with one that adds nothing', () => {
     const adapterKey = (frameworks?: NfFrameworkPlugin[]) =>
-      JSON.stringify(createEsBuildAdapter({ plugins: [], frameworks }).externalsCacheKey);
+      JSON.stringify(
+        createEsBuildAdapter({ plugins: [], frameworks }, { workspaceRoot: '/workspace' })
+          .sharedCacheKey
+      );
     expect(adapterKey()).toBe(adapterKey([]));
-    expect(adapterKey()).toBe(adapterKey([reactFrameworkPlugin()]));
+    expect(adapterKey()).toBe(adapterKey([{ name: 'empty' }]));
   });
 });
 

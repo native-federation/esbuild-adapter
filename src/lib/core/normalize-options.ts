@@ -4,11 +4,13 @@ import type {
   EsBuildBuilderOptions,
   NormalizedEsBuildBuilderOptions,
 } from '../domain/builder-config.contract.js';
-import { getDefaultCachePath, toDiskCase } from '@softarc/native-federation/internal';
+import { getDefaultCachePath, isUnderDir, toDiskCase } from '@softarc/native-federation/internal';
 
 export function normalizeBuilderOptions(
-  options: EsBuildBuilderOptions
+  options: EsBuildBuilderOptions,
+  federationConfig?: string
 ): NormalizedEsBuildBuilderOptions {
+  assertNoRemovedOptions(options);
   if (!options.outputPath) {
     throw new Error('[esbuild-builder] outputPath is required');
   }
@@ -19,7 +21,10 @@ export function normalizeBuilderOptions(
 
   const tsConfig = options.tsConfig
     ? path.resolve(workspaceRoot, options.tsConfig)
-    : defaultTsConfig(workspaceRoot);
+    : nearestTsConfig(
+        workspaceRoot,
+        path.dirname(path.resolve(workspaceRoot, federationConfig ?? 'federation.config.mjs'))
+      );
   const cachePath = options.cachePath
     ? path.resolve(workspaceRoot, options.cachePath)
     : getDefaultCachePath(workspaceRoot);
@@ -30,16 +35,13 @@ export function normalizeBuilderOptions(
     outputPath: options.outputPath,
     tsConfig,
     cachePath,
-    projectName: options.projectName,
     entryPoints: options.entryPoints,
-    packageJson: options.packageJson,
     dev: !!options.dev,
     watch: !!options.watch,
     watchLinkedDeps: options.watchLinkedDeps === true,
     watcher: options.watcher,
     verbose: !!options.verbose,
     rebuildDelay: options.rebuildDelay ?? 50,
-    cacheExternalArtifacts: options.cacheExternalArtifacts !== false,
     adapterConfig: options.adapterConfig ?? { plugins: [] },
   };
 }
@@ -54,8 +56,28 @@ function assertNotAboveWorkspaceRoot(cachePath: string, workspaceRoot: string): 
   );
 }
 
-// Without one, esbuild finds the nearest tsconfig per file; an explicit path must exist.
-function defaultTsConfig(workspaceRoot: string): string | undefined {
-  const tsConfig = path.join(workspaceRoot, 'tsconfig.json');
-  return fs.existsSync(tsConfig) ? tsConfig : undefined;
+// An explicit path must exist, so a default is only given when there is one.
+function nearestTsConfig(workspaceRoot: string, configDir: string): string | undefined {
+  let dir = isUnderDir(configDir, workspaceRoot) ? configDir : workspaceRoot;
+  while (true) {
+    const found = ['tsconfig.json', 'jsconfig.json']
+      .map(name => path.join(dir, name))
+      .find(file => fs.existsSync(file));
+    if (found || dir === workspaceRoot) return found;
+    dir = path.dirname(dir);
+  }
+}
+
+const REMOVED_OPTIONS = {
+  projectName: "set 'name' in the federation config",
+  packageJson: "pass the file to fromPackageJson('<file>') in the federation config",
+  cacheExternalArtifacts: 'delete the cache folder to rebuild the shared packages',
+};
+
+// Build scripts are often plain JavaScript, where no type error points these out.
+function assertNoRemovedOptions(options: object): void {
+  for (const [name, instead] of Object.entries(REMOVED_OPTIONS)) {
+    if ((options as Record<string, unknown>)[name] === undefined) continue;
+    throw new Error(`[esbuild-builder] '${name}' was removed in v5: ${instead}.`);
+  }
 }

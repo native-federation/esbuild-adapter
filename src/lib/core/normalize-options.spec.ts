@@ -23,16 +23,13 @@ describe('normalizeBuilderOptions', () => {
       outputPath: 'dist',
       tsConfig: path.join(process.cwd(), 'tsconfig.json'),
       cachePath: getDefaultCachePath(process.cwd()),
-      projectName: undefined,
       entryPoints: undefined,
-      packageJson: undefined,
       dev: false,
       watch: false,
       watchLinkedDeps: false,
       watcher: undefined,
       verbose: false,
       rebuildDelay: 50,
-      cacheExternalArtifacts: true,
       adapterConfig: { plugins: [] },
     });
   });
@@ -81,9 +78,49 @@ describe('normalizeBuilderOptions', () => {
       );
     });
 
-    // e.g. a monorepo app with only tsconfig.app.json: esbuild must find the nearest tsconfig
-    // itself, as an explicit path to a missing file fails the build.
-    it('leaves it unset when workspaceRoot has no tsconfig.json', () => {
+    it.each([
+      {
+        name: 'the nearest one above the federation config',
+        files: ['tsconfig.json', 'apps/a/tsconfig.json'],
+        expected: 'apps/a/tsconfig.json',
+      },
+      {
+        name: 'one between the config and the workspace root',
+        files: ['apps/tsconfig.json'],
+        expected: 'apps/tsconfig.json',
+      },
+      { name: 'a jsconfig.json', files: ['jsconfig.json'], expected: 'jsconfig.json' },
+      {
+        name: 'tsconfig.json over jsconfig.json',
+        files: ['jsconfig.json', 'tsconfig.json'],
+        expected: 'tsconfig.json',
+      },
+    ])('finds $name', ({ files, expected }) => {
+      fs.mkdirSync(path.join(root, 'apps/a'), { recursive: true });
+      for (const file of files) fs.writeFileSync(path.join(root, file), '{}');
+
+      expect(
+        normalizeBuilderOptions(
+          { outputPath: 'dist', workspaceRoot: root },
+          'apps/a/federation.config.mjs'
+        ).tsConfig
+      ).toBe(path.join(root, expected));
+    });
+
+    it('does not look above the workspace root', () => {
+      fs.writeFileSync(path.join(root, 'tsconfig.json'), '{}');
+      fs.mkdirSync(path.join(root, 'app'));
+
+      expect(
+        normalizeBuilderOptions(
+          { outputPath: 'dist', workspaceRoot: path.join(root, 'app') },
+          '../federation.config.mjs'
+        ).tsConfig
+      ).toBeUndefined();
+    });
+
+    // An explicit path to a missing file fails the build.
+    it('leaves it unset when there is none', () => {
       expect(
         normalizeBuilderOptions({ outputPath: 'dist', workspaceRoot: root }).tsConfig
       ).toBeUndefined();
@@ -185,31 +222,36 @@ describe('normalizeBuilderOptions', () => {
     expect(result.tsConfig).toBe(path.join(diskRoot, 'tsconfig.app.json'));
   });
 
+  it.each([
+    ['projectName', 'remote', /'name' in the federation config/],
+    ['packageJson', 'package.json', /fromPackageJson/],
+    ['cacheExternalArtifacts', false, /delete the cache folder/],
+  ])('names the replacement of the removed option %s', (option, value, hint) => {
+    expect(() => normalizeBuilderOptions({ outputPath: 'dist', [option]: value })).toThrow(hint);
+    expect(() =>
+      normalizeBuilderOptions({ outputPath: 'dist', [option]: undefined })
+    ).not.toThrow();
+  });
+
   it('passes explicit values through', () => {
     const adapterConfig = { plugins: [] };
     const result = normalizeBuilderOptions({
       outputPath: 'dist',
       tsConfig: 'tsconfig.app.json',
-      projectName: 'remote',
       entryPoints: ['src/main.ts'],
-      packageJson: 'package.json',
       dev: true,
       watch: true,
       verbose: true,
       rebuildDelay: 200,
-      cacheExternalArtifacts: false,
       adapterConfig,
     });
 
     expect(result).toMatchObject({
-      projectName: 'remote',
       entryPoints: ['src/main.ts'],
-      packageJson: 'package.json',
       dev: true,
       watch: true,
       verbose: true,
       rebuildDelay: 200,
-      cacheExternalArtifacts: false,
     });
     expect(result.adapterConfig).toBe(adapterConfig);
   });

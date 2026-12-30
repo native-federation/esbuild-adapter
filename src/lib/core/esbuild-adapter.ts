@@ -1,8 +1,7 @@
 import type {
-  EntryPoint,
   NFBuildAdapter,
-  NFBuildAdapterOptions,
-  NFBuildAdapterResult,
+  NFBundleOptions,
+  NFBundleResult,
 } from '@softarc/native-federation/domain';
 import { AbortedError } from '@softarc/native-federation/internal';
 import * as esbuild from 'esbuild';
@@ -11,27 +10,30 @@ import type {
   EsBuildAdapterConfig,
   EsBuildAdapterOptions,
 } from '../domain/adapter-config.contract.js';
-import type { EsbuildBundlerCache } from '../domain/adapter-context.contract.js';
 import { sharedBuildOptions, sourceBuildOptions } from '../esbuild/build-options.js';
-import { createExternalsCacheKey } from '../esbuild/externals-cache-key.js';
-import { entriesByOutputName } from '../esbuild/output-entries.js';
+import { bundleInputs, classifyOutputs, entryStylesheets } from '../esbuild/bundle-result.js';
 import { resolveAdapterConfig } from '../esbuild/resolve-config.js';
+import { createSharedCacheKey } from '../esbuild/shared-cache-key.js';
+import { recordWatchFiles } from '../esbuild/watch-files.js';
+import { tsConfigFiles } from '../utils/tsconfig-files.js';
 import { writeResult } from '../utils/write-result.js';
 
 interface CachedContext {
   ctx: esbuild.BuildContext;
-  entryPoints: EntryPoint[];
+  outNames: string[];
+  hashStylesheets: boolean;
   outdir: string;
-  bundlerCache: EsbuildBundlerCache | undefined;
-  workingDir: string;
-  hash: boolean;
+  watchFiles: Set<string>;
 }
 
 export function createEsBuildAdapter(
   config: EsBuildAdapterConfig,
-  { workspaceRoot }: EsBuildAdapterOptions = {}
+  options: EsBuildAdapterOptions
 ): NFBuildAdapter {
+  const workspaceRoot = path.resolve(options.workspaceRoot);
+  const tsConfig = options.tsConfig && path.resolve(workspaceRoot, options.tsConfig);
   const resolved = resolveAdapterConfig(config);
+  const configFiles = tsConfig ? tsConfigFiles(tsConfig) : [];
   const contexts = new Map<string, CachedContext>();
   let generation = 0;
 
@@ -48,20 +50,25 @@ export function createEsBuildAdapter(
     );
   };
 
-  const setup = async (
-    name: string,
-    options: NFBuildAdapterOptions<EsbuildBundlerCache>
-  ): Promise<void> => {
+  const setup = async (name: string, request: NFBundleOptions): Promise<void> => {
     const startedIn = generation;
     // A context left over from a failed build was set up with options that may be stale.
     await dispose(name);
 
-    // Read per setup: hosts may chdir into the project after creating the adapter.
-    const workingDir = path.resolve(workspaceRoot ?? process.cwd());
-    const buildOptionsFor = options.kind === 'shared' ? sharedBuildOptions : sourceBuildOptions;
-    const { options: buildOptions, entryPoints } = buildOptionsFor(options, resolved, workingDir);
+    const buildOptionsFor = request.kind === 'shared' ? sharedBuildOptions : sourceBuildOptions;
+    const buildOptions = buildOptionsFor(request, resolved, {
+      ...options,
+      workspaceRoot,
+      tsConfig,
+    });
 
-    const ctx = await esbuild.context(buildOptions);
+    const watchFiles = new Set<string>();
+    const ctx = await esbuild.context({
+      ...buildOptions,
+      plugins: recordWatchFiles(buildOptions.plugins ?? [], file =>
+        watchFiles.add(path.resolve(workspaceRoot, file))
+      ),
+    });
     // A host may dispose() while setup is in flight; a context created after that would never be
     // disposed and keep the process alive.
     if (generation !== startedIn) {
@@ -71,19 +78,17 @@ export function createEsBuildAdapter(
 
     contexts.set(name, {
       ctx,
-      entryPoints,
-      outdir: options.outdir,
-      // Shared inputs live in node_modules, which the watcher ignores.
-      bundlerCache: options.kind === 'shared' ? undefined : options.cache.bundlerCache,
-      workingDir,
-      hash: options.hash,
+      outNames: request.entryPoints.map(ep => ep.outName),
+      hashStylesheets: request.kind !== 'shared' && !options.dev,
+      outdir: request.outdir,
+      watchFiles,
     });
   };
 
   const build = async (
     name: string,
-    { modifiedFiles, signal }: { modifiedFiles?: string[]; signal?: AbortSignal } = {}
-  ): Promise<NFBuildAdapterResult[]> => {
+    { signal }: { signal?: AbortSignal } = {}
+  ): Promise<NFBundleResult> => {
     const bundle = contexts.get(name);
     if (!bundle) {
       throw new Error(`No context found for build "${name}". Call setup() first.`);
@@ -91,8 +96,6 @@ export function createEsBuildAdapter(
     if (signal?.aborted) {
       throw new AbortedError('[build] Aborted before rebuild');
     }
-
-    for (const file of modifiedFiles ?? []) bundle.bundlerCache?.delete(file);
 
     const cancel = () => void bundle.ctx.cancel().catch(() => undefined);
     signal?.addEventListener('abort', cancel, { once: true });
@@ -109,33 +112,23 @@ export function createEsBuildAdapter(
       throw new AbortedError('[build] Aborted after rebuild');
     }
 
-    // Without `entry`, core matches hashed entries by file name (core#193).
-    const entryByOutputName = entriesByOutputName(
-      result.metafile,
-      bundle.entryPoints,
-      bundle.workingDir,
-      bundle.hash
-    );
-    const written = writeResult(result, bundle.outdir, entryByOutputName);
-
-    if (bundle.bundlerCache && result.metafile) {
-      // Metafile paths are relative to absWorkingDir; the keys must be absolute posix paths to
-      // match the changes the watcher reports.
-      for (const input of Object.keys(result.metafile.inputs)) {
-        if (isVirtualInput(input)) continue;
-        const file = path.resolve(bundle.workingDir, input).split(path.sep).join('/');
-        bundle.bundlerCache.set(file, null);
-      }
-    }
-
-    return written;
+    const metafile = result.metafile!;
+    const inputs = [...bundleInputs(metafile, workspaceRoot), ...bundle.watchFiles, ...configFiles];
+    return {
+      outputs: writeResult(
+        result.outputFiles ?? [],
+        bundle.outdir,
+        classifyOutputs(metafile, bundle.outNames),
+        bundle.hashStylesheets ? entryStylesheets(metafile) : undefined
+      ),
+      inputs: [...new Set(inputs)],
+    };
   };
 
-  return { externalsCacheKey: createExternalsCacheKey(resolved), setup, build, dispose };
-}
-
-// Inputs from a plugin namespace ('nf-cjs-external:react') or esbuild itself ('<stdin>') aren't
-// files; a Windows drive letter ('C:/...') is.
-function isVirtualInput(input: string): boolean {
-  return input.startsWith('<') || /^[^/\\]{2,}:/.test(input);
+  return {
+    sharedCacheKey: createSharedCacheKey(resolved, options.dev ?? false),
+    setup,
+    build,
+    dispose,
+  };
 }

@@ -1,9 +1,11 @@
+import type { PluginBuild } from 'esbuild';
+import type { Mock } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createRequire } from 'module';
-import type { FederationInfo, SharedInfo } from '@softarc/native-federation';
-import type { NFBuildAdapterResult } from '@softarc/native-federation/domain';
+import type { FederationInfo } from '@softarc/native-federation';
+import type { NFBundleOutput } from '@softarc/native-federation/domain';
 import type * as BuilderModule from './builder.js';
 import type { EsBuildAdapterConfig } from '../domain/adapter-config.contract.js';
 import type * as CoreModule from '@softarc/native-federation';
@@ -11,6 +13,7 @@ import type * as InternalModule from '@softarc/native-federation/internal';
 import type * as WriteResultModule from '../utils/write-result.js';
 import {
   AbortedError,
+  logger,
   type NfFileWatcher,
   type NfFileWatcherOptions,
 } from '@softarc/native-federation/internal';
@@ -21,6 +24,7 @@ const fakeWatcher = vi.hoisted(() => ({
   options: undefined as NfFileWatcherOptions | undefined,
   added: [] as { paths: string[]; poll: boolean }[],
   closes: 0,
+  clears: 0,
 }));
 
 vi.mock('@softarc/native-federation/internal', async importOriginal => ({
@@ -34,15 +38,14 @@ vi.mock('@softarc/native-federation/internal', async importOriginal => ({
         fakeWatcher.closes++;
       },
       get: () => new Set(),
-      clear: () => undefined,
+      clear: () => void fakeWatcher.clears++,
       mutate: () => undefined,
     };
   },
 }));
 
-// Records what the adapter hands core: shared bundles aren't hashed, so remoteEntry.json alone can't
-// tell `entry` matching apart from core's fallback to name matching.
-const adapterResults = vi.hoisted(() => [] as NFBuildAdapterResult[]);
+// Records what the adapter hands core.
+const adapterResults = vi.hoisted(() => [] as NFBundleOutput[]);
 
 vi.mock('../utils/write-result.js', async importOriginal => {
   const actual = await importOriginal<typeof WriteResultModule>();
@@ -55,9 +58,25 @@ vi.mock('../utils/write-result.js', async importOriginal => {
   };
 });
 
+type Build = CoreModule.FederationBuilder['build'];
+
+// Stands in for `fb.build` on rebuilds only; core's own runs unless a spec overrides it.
+const rebuilds = vi.hoisted(() => ({ spy: undefined as unknown as Mock<Build> }));
+
 vi.mock('@softarc/native-federation', async importOriginal => {
   const actual = await importOriginal<typeof CoreModule>();
-  return { ...actual, rebuildForFederation: vi.fn(actual.rebuildForFederation) };
+  return {
+    ...actual,
+    federationBuilder: {
+      init: async (params: Parameters<typeof actual.federationBuilder.init>[0]) => {
+        const fb = await actual.federationBuilder.init(params);
+        const { build } = fb;
+        rebuilds.spy = vi.fn(build);
+        fb.build = opts => (opts?.modifiedFiles ? rebuilds.spy(opts) : build(opts));
+        return fb;
+      },
+    },
+  };
 });
 
 // Minimal workspace: one shared npm package, one exposed module and one tsconfig path mapping.
@@ -110,17 +129,15 @@ function createFixture(root: string): void {
       '',
     ].join('\n')
   );
-  // Core 4.11's no-arg fromPackageJson() (strict singleton, build: 'package') covers the per-package
-  // shared bundle; the other fixtures pass explicit options and keep the combined bundle.
   write(
     'federation.config.mjs',
     [
-      `import { withNativeFederation, fromPackageJson } from '@softarc/native-federation/config';`,
+      `import { withNativeFederation, fromPackageJson, fromTsConfig } from '@softarc/native-federation/config';`,
       `export default withNativeFederation({`,
       `  name: 'fixture',`,
       `  exposes: { './component': './src/component.ts' },`,
-      `  shared: fromPackageJson().only(['tiny-dep']),`,
-      `  sharedMappings: ['@fixture/ui'],`,
+      `  shared: fromPackageJson('package.json').only(['tiny-dep']),`,
+      `  sharedMappings: fromTsConfig('tsconfig.json').only(['@fixture/ui']).patch(['@fixture/ui'], { version: '1.0.0' }),`,
       `});`,
       '',
     ].join('\n')
@@ -130,24 +147,17 @@ function createFixture(root: string): void {
   write('src/common.ts', `export const shout = (s: string) => s.toUpperCase() + '!!!';\n`);
   write('src/a.ts', `import { shout } from './common';\nexport const a = () => shout('a');\n`);
   write('src/b.ts', `import { shout } from './common';\nexport const b = () => shout('b');\n`);
-  for (const [file, options] of [
-    ['federation.no-chunks.config.mjs', `chunks: false,`],
-    ['federation.chunks.config.mjs', `chunks: true, features: { denseChunking: true },`],
-  ] as const) {
-    write(
-      file,
-      [
-        `import { withNativeFederation } from '@softarc/native-federation/config';`,
-        `export default withNativeFederation({`,
-        `  name: 'chunked',`,
-        `  exposes: { './a': './src/a.ts', './b': './src/b.ts' },`,
-        `  shared: {},`,
-        `  ${options}`,
-        `});`,
-        '',
-      ].join('\n')
-    );
-  }
+  write(
+    'federation.chunks.config.mjs',
+    [
+      `import { withNativeFederation } from '@softarc/native-federation/config';`,
+      `export default withNativeFederation({`,
+      `  name: 'chunked',`,
+      `  exposes: { './a': './src/a.ts', './b': './src/b.ts' },`,
+      `});`,
+      '',
+    ].join('\n')
+  );
 
   // An expose that reaches the shared chunk statically and a lazy module through a literal
   // import(), which esbuild splits into a file of its own.
@@ -166,19 +176,17 @@ function createFixture(root: string): void {
   write(
     'federation.lazy.config.mjs',
     [
-      `import { withNativeFederation } from '@softarc/native-federation/config';`,
+      `import { withNativeFederation, fromTsConfig } from '@softarc/native-federation/config';`,
       `export default withNativeFederation({`,
       `  name: 'lazy',`,
       `  exposes: { './a': './src/a.ts', './eager': './src/eager.ts' },`,
-      `  shared: {},`,
-      `  chunks: true,`,
       `});`,
       '',
     ].join('\n')
   );
 
-  // An expose named like the chunk esbuild splits out of it, with the default [name]-[hash] names
-  // its output and that chunk both come out as chunk-<hash>.js.
+  // An expose named like the chunk esbuild splits out of it, with content names its
+  // output and that chunk both come out as chunk-<hash>.js.
   write(
     'src/chunk.ts',
     `import { shout } from './common';\nexport const chunk = () => shout('<CHUNK_ENTRY>');\n`
@@ -186,12 +194,10 @@ function createFixture(root: string): void {
   write(
     'federation.chunk-name.config.mjs',
     [
-      `import { withNativeFederation } from '@softarc/native-federation/config';`,
+      `import { withNativeFederation, fromTsConfig } from '@softarc/native-federation/config';`,
       `export default withNativeFederation({`,
       `  name: 'chunk-name',`,
       `  exposes: { './chunk': './src/chunk.ts', './a': './src/a.ts' },`,
-      `  shared: {},`,
-      `  chunks: true,`,
       `});`,
       '',
     ].join('\n')
@@ -215,12 +221,11 @@ function createFixture(root: string): void {
   write(
     'federation.mappings.config.mjs',
     [
-      `import { withNativeFederation } from '@softarc/native-federation/config';`,
+      `import { withNativeFederation, fromTsConfig } from '@softarc/native-federation/config';`,
       `export default withNativeFederation({`,
       `  name: 'mappings',`,
       `  exposes: { './deep': './src/deep.ts' },`,
-      `  shared: {},`,
-      `  sharedMappings: ['@fixture/kit'],`,
+      `  sharedMappings: fromTsConfig('tsconfig.json').only(['@fixture/kit']).patch(['@fixture/kit'], { version: '1.0.0' }),`,
       `});`,
       '',
     ].join('\n')
@@ -249,11 +254,11 @@ function createFixture(root: string): void {
   write(
     'federation.passthrough.config.mjs',
     [
-      `import { withNativeFederation, fromPackageJson } from '@softarc/native-federation/config';`,
+      `import { withNativeFederation, fromPackageJson, fromTsConfig } from '@softarc/native-federation/config';`,
       `export default withNativeFederation({`,
       `  name: 'passthrough',`,
       `  exposes: { './defined': './src/defined.ts' },`,
-      `  shared: fromPackageJson({ singleton: true, requiredVersion: 'auto' }).only(['modern-dep']),`,
+      `  shared: fromPackageJson('package.json').only(['modern-dep']),`,
       `});`,
       '',
     ].join('\n')
@@ -282,12 +287,12 @@ function createFixture(root: string): void {
   write(
     'federation.watch.config.mjs',
     [
-      `import { withNativeFederation, fromPackageJson } from '@softarc/native-federation/config';`,
+      `import { withNativeFederation, fromPackageJson, fromTsConfig } from '@softarc/native-federation/config';`,
       `export default withNativeFederation({`,
       `  name: 'watched',`,
       `  exposes: { './watched': './src/watched.ts' },`,
-      `  shared: fromPackageJson({ singleton: true, requiredVersion: 'auto' }).only(['linked-dep']),`,
-      `  sharedMappings: ['@fixture/ui'],`,
+      `  shared: fromPackageJson('package.json').only(['linked-dep']),`,
+      `  sharedMappings: fromTsConfig('tsconfig.json').only(['@fixture/ui']).patch(['@fixture/ui'], { version: '1.0.0' }),`,
       `});`,
       '',
     ].join('\n')
@@ -299,12 +304,11 @@ function createFixture(root: string): void {
   write(
     'federation.watch-root.config.mjs',
     [
-      `import { withNativeFederation } from '@softarc/native-federation/config';`,
+      `import { withNativeFederation, fromTsConfig } from '@softarc/native-federation/config';`,
       `export default withNativeFederation({`,
       `  name: 'watch-root',`,
       `  exposes: { './uses-env': './src/uses-env.ts' },`,
-      `  shared: {},`,
-      `  sharedMappings: ['@fixture/env'],`,
+      `  sharedMappings: fromTsConfig('tsconfig.json').only(['@fixture/env']).patch(['@fixture/env'], { version: '1.0.0' }),`,
       `});`,
       '',
     ].join('\n')
@@ -328,12 +332,12 @@ function createFixture(root: string): void {
   write(
     'apps/remote/federation.config.mjs',
     [
-      `import { withNativeFederation, fromPackageJson } from '@softarc/native-federation/config';`,
+      `import { withNativeFederation, fromPackageJson, fromTsConfig } from '@softarc/native-federation/config';`,
       `export default withNativeFederation({`,
       `  name: 'remote',`,
       `  exposes: { './component': './src/component.ts' },`,
-      `  shared: fromPackageJson({ singleton: true, requiredVersion: 'auto' }).only(['tiny-dep']),`,
-      `  sharedMappings: ['@fixture/ui'],`,
+      `  shared: fromPackageJson('package.json').only(['tiny-dep']),`,
+      `  sharedMappings: fromTsConfig('../../tsconfig.json').only(['@fixture/ui']).patch(['@fixture/ui'], { version: '1.0.0' }),`,
       `});`,
       '',
     ].join('\n')
@@ -364,12 +368,11 @@ function createFixture(root: string): void {
   write(
     'apps/tsdefault/federation.config.mjs',
     [
-      `import { withNativeFederation } from '@softarc/native-federation/config';`,
+      `import { withNativeFederation, fromTsConfig } from '@softarc/native-federation/config';`,
       `export default withNativeFederation({`,
       `  name: 'tsdefault',`,
       `  exposes: { './component': './src/component.ts' },`,
-      `  shared: {},`,
-      `  sharedMappings: ['@fixture/ui'],`,
+      `  sharedMappings: fromTsConfig('tsconfig.json').only(['@fixture/ui']).patch(['@fixture/ui'], { version: '1.0.0' }),`,
       `});`,
       '',
     ].join('\n')
@@ -418,18 +421,17 @@ describe('runEsBuildBuilder', () => {
     const remoteEntry = JSON.parse(
       fs.readFileSync(path.join(outDir, 'remoteEntry.json'), 'utf-8')
     ) as FederationInfo;
-    // denseExternals is off, so every shared entry is a plain SharedInfo.
-    const shared = remoteEntry.shared as SharedInfo[];
+    const { shared } = remoteEntry;
 
     expect(remoteEntry.name).toBe('fixture');
 
     const tinyDep = shared.find(s => s.packageName === 'tiny-dep');
     expect(tinyDep).toMatchObject({ singleton: true, strictVersion: true, version: '1.2.3' });
-    expect(fs.existsSync(path.join(outDir, tinyDep!.outFileName))).toBe(true);
+    expect(fs.existsSync(path.join(outDir, tinyDep!.entries['tiny-dep']!))).toBe(true);
 
     const ui = shared.find(s => s.packageName === '@fixture/ui');
     expect(ui).toBeDefined();
-    expect(fs.readFileSync(path.join(outDir, ui!.outFileName), 'utf-8')).toContain('[');
+    expect(fs.readFileSync(path.join(outDir, ui!.entries['@fixture/ui']!), 'utf-8')).toContain('[');
 
     expect(remoteEntry.exposes).toHaveLength(1);
     const [exposed] = remoteEntry.exposes;
@@ -463,84 +465,53 @@ describe('runEsBuildBuilder', () => {
     return { outDir, remoteEntry, jsFiles };
   };
 
-  it('inlines shared code into every expose when chunks is off', async () => {
-    const { outDir, remoteEntry, jsFiles } = await build(
-      'federation.no-chunks.config.mjs',
-      'dist-no-chunks'
-    );
-
-    expect(remoteEntry.chunks).toBeUndefined();
-    expect(remoteEntry.exposes.every(e => !e.chunks)).toBe(true);
-    expect(jsFiles.sort()).toEqual(remoteEntry.exposes.map(e => e.outFileName).sort());
-    for (const exposed of remoteEntry.exposes) {
-      expect(fs.readFileSync(path.join(outDir, exposed.outFileName), 'utf-8')).toContain('!!!');
-    }
-  });
-
-  it('splits shared code into a chunk that remoteEntry.json lists when chunks is on', async () => {
+  it('splits shared code into a chunk that every expose imports', async () => {
     const { outDir, remoteEntry, jsFiles } = await build(
       'federation.chunks.config.mjs',
       'dist-chunks'
     );
 
-    // 'mapping-or-exposed' is core's bundle name for the exposes build.
-    const chunks = remoteEntry.chunks?.['mapping-or-exposed'];
+    const exposed = remoteEntry.exposes.map(e => e.outFileName);
+    const chunks = jsFiles.filter(f => !exposed.includes(f));
     expect(chunks).toHaveLength(1);
-    const [chunk] = chunks!;
-    expect(jsFiles).toContain(chunk);
-    expect(fs.readFileSync(path.join(outDir, chunk!), 'utf-8')).toContain('!!!');
+    expect(fs.readFileSync(path.join(outDir, chunks[0]!), 'utf-8')).toContain('!!!');
 
-    // Core rewrites the bundler's './chunk-x.js' import to the import-map key for the chunk.
-    const chunkImport = '@nf-internal/' + chunk!.replace(/\.js$/, '');
-    for (const exposed of remoteEntry.exposes) {
-      const code = fs.readFileSync(path.join(outDir, exposed.outFileName), 'utf-8');
+    expect(remoteEntry.chunks!['exposed']!.exposes).toEqual({ './a': chunks, './b': chunks });
+    for (const file of exposed) {
+      const code = fs.readFileSync(path.join(outDir, file), 'utf-8');
       expect(code).not.toContain('!!!');
-      expect(code).toContain(chunkImport);
+      expect(code).toContain(`./${chunks[0]}`);
     }
   });
 
-  // Core builds exposes[].chunks by reading the files the adapter reports; it only finds them when
-  // every split file is reported, flat in outdir, and imported as a relative './x.js'.
-  it('maps each expose to the chunks it imports, marking the static ones initial', async () => {
-    const { remoteEntry, jsFiles } = await build('federation.lazy.config.mjs', 'dist-lazy');
+  // Core reads the imports of the files the adapter reports as chunks; one reported as an asset
+  // would be missing here, and one reported as an entry fails the build.
+  it('maps each expose to the chunks to preload, without the lazy ones', async () => {
+    const { outDir, remoteEntry, jsFiles } = await build('federation.lazy.config.mjs', 'dist-lazy');
 
-    const exposed = (key: string) => remoteEntry.exposes.find(e => e.key === key)!;
-    // Names come from the output folder rather than the code, so esbuild's import formatting and
-    // core's denseChunking rewrite can't break the lookup; the exact maps below still prove core
-    // followed the relative imports.
-    const shared = jsFiles.find(f => f.startsWith('chunk-'))!;
-    const lazy = jsFiles.find(f => f.startsWith('lazy-'))!;
-
-    const key = (file: string) => '@nf-internal/' + file.replace(/\.js$/, '');
-    expect(exposed('./a').chunks).toEqual({ [key(shared)]: { file: shared, initial: true } });
-    expect(exposed('./eager').chunks).toEqual({
-      [key(shared)]: { file: shared, initial: true },
-      [key(lazy)]: { file: lazy },
-    });
+    const containing = (text: string) =>
+      jsFiles.filter(f => fs.readFileSync(path.join(outDir, f), 'utf-8').includes(text));
+    const shared = containing('!!!');
+    expect(shared).toHaveLength(1);
+    // The lazy module is a file of its own next to the two exposes and the shared chunk.
+    expect(jsFiles).toHaveLength(4);
+    expect(remoteEntry.chunks!['exposed']!.exposes).toEqual({ './a': shared, './eager': shared });
   });
 
-  // core#193: without `entry`, core cut `chunk-<hash>.js` at its last `-` and published the split
-  // chunk as `./chunk`.
+  // core#193: core once published the split chunk as `./chunk`.
   it('maps an expose named "chunk" to its own entry, not to a split chunk', async () => {
     const { outDir, remoteEntry } = await build(
       'federation.chunk-name.config.mjs',
       'dist-chunk-name'
     );
 
-    const chunkExpose = remoteEntry.exposes.find(e => e.key === './chunk')!;
-    expect(chunkExpose.outFileName).toMatch(/^chunk-[A-Z2-7]{8}\.js$/);
-    expect(fs.readFileSync(path.join(outDir, chunkExpose.outFileName), 'utf-8')).toContain(
-      '<CHUNK_ENTRY>'
-    );
-    const chunks = Object.values(remoteEntry.chunks ?? {}).flat();
-    expect(chunks).not.toContain(chunkExpose.outFileName);
-
-    const aExpose = remoteEntry.exposes.find(e => e.key === './a')!;
-    expect(aExpose.outFileName).toMatch(/^a-[A-Z2-7]{8}\.js$/);
-    expect(chunks).not.toContain(aExpose.outFileName);
-    expect(fs.readFileSync(path.join(outDir, aExpose.outFileName), 'utf-8')).toMatch(
-      /\(["']a["']\)/
-    );
+    const codeOf = (key: string) =>
+      fs.readFileSync(
+        path.join(outDir, remoteEntry.exposes.find(e => e.key === key)!.outFileName),
+        'utf-8'
+      );
+    expect(codeOf('./chunk')).toContain('<CHUNK_ENTRY>');
+    expect(codeOf('./a')).toMatch(/\(["']a["']\)/);
   });
 
   // esbuild reports the replacement file as the entry point, so the adapter must match against it.
@@ -550,17 +521,23 @@ describe('runEsBuildBuilder', () => {
       fileReplacements: { 'node_modules/tiny-dep/index.js': 'src/tiny-dep-shim.js' },
     });
 
-    const tinyDep = (remoteEntry.shared as SharedInfo[]).find(s => s.packageName === 'tiny-dep')!;
-    expect(fs.readFileSync(path.join(outDir, tinyDep.outFileName), 'utf-8')).toContain('<SHIM>');
-    const result = adapterResults.find(r => path.basename(r.fileName) === tinyDep.outFileName);
-    expect(result?.entry).toBeDefined();
+    const tinyDep = remoteEntry.shared.find(s => s.packageName === 'tiny-dep')!;
+    expect(fs.readFileSync(path.join(outDir, tinyDep.entries['tiny-dep']!), 'utf-8')).toContain(
+      '<SHIM>'
+    );
+    // Core renames the file afterwards, so look the result up by what it was built for.
+    expect(adapterResults).toContainEqual(
+      expect.objectContaining({ kind: 'entry', entry: expect.stringContaining('tiny_dep') })
+    );
   });
 
   it('rewrites a relative import into a shared mapping to the mapping specifier', async () => {
     const { outDir, remoteEntry } = await build('federation.mappings.config.mjs', 'dist-mappings');
 
-    const kit = (remoteEntry.shared as SharedInfo[]).find(s => s.packageName === '@fixture/kit');
-    expect(fs.readFileSync(path.join(outDir, kit!.outFileName), 'utf-8')).toContain('<KIT_BUTTON>');
+    const kit = remoteEntry.shared.find(s => s.packageName === '@fixture/kit');
+    expect(fs.readFileSync(path.join(outDir, kit!.entries['@fixture/kit']!), 'utf-8')).toContain(
+      '<KIT_BUTTON>'
+    );
 
     const [exposed] = remoteEntry.exposes;
     const code = fs.readFileSync(path.join(outDir, exposed!.outFileName), 'utf-8');
@@ -600,10 +577,8 @@ describe('runEsBuildBuilder', () => {
       }
     );
 
-    const modernDep = (remoteEntry.shared as SharedInfo[]).find(
-      s => s.packageName === 'modern-dep'
-    );
-    const code = fs.readFileSync(path.join(outDir, modernDep!.outFileName), 'utf-8');
+    const modernDep = remoteEntry.shared.find(s => s.packageName === 'modern-dep');
+    const code = fs.readFileSync(path.join(outDir, modernDep!.entries['modern-dep']!), 'utf-8');
     expect(code).toContain('<MODERN>');
     expect(code).not.toContain('?.');
     expect(code).not.toContain('??');
@@ -643,11 +618,11 @@ describe('runEsBuildBuilder', () => {
     const remoteEntry = JSON.parse(
       fs.readFileSync(path.join(outDir, 'remoteEntry.json'), 'utf-8')
     ) as FederationInfo;
-    const shared = remoteEntry.shared as SharedInfo[];
+    const { shared } = remoteEntry;
     const outFiles = [
       ...remoteEntry.exposes.map(e => e.outFileName),
-      shared.find(s => s.packageName === 'tiny-dep')!.outFileName,
-      shared.find(s => s.packageName === '@fixture/ui')!.outFileName,
+      shared.find(s => s.packageName === 'tiny-dep')!.entries['tiny-dep']!,
+      shared.find(s => s.packageName === '@fixture/ui')!.entries['@fixture/ui']!,
     ];
     for (const file of outFiles) {
       expect(fs.existsSync(path.join(outDir, file))).toBe(true);
@@ -667,10 +642,8 @@ describe('runEsBuildBuilder', () => {
     await builder.close();
 
     expect(builder.options.tsConfig).toBe(path.join(appRoot, 'tsconfig.json'));
-    const ui = (builder.federationInfo.shared as SharedInfo[]).find(
-      s => s.packageName === '@fixture/ui'
-    );
-    const code = fs.readFileSync(path.join(appRoot, 'dist', ui!.outFileName), 'utf-8');
+    const ui = builder.federationInfo.shared.find(s => s.packageName === '@fixture/ui');
+    const code = fs.readFileSync(path.join(appRoot, 'dist', ui!.entries['@fixture/ui']!), 'utf-8');
     expect(code).toContain('<TSCONFIG_JSON>');
     // Neither tsconfig.base.json (core's preference) nor the repo root's tsconfig (core's lookup
     // from cwd, mapping to libs/ui) may win.
@@ -679,19 +652,10 @@ describe('runEsBuildBuilder', () => {
   });
 
   describe('watch mode', () => {
-    let rebuildForFederation: ReturnType<typeof vi.fn>;
-
-    beforeAll(async () => {
-      rebuildForFederation = vi.mocked(
-        (await import('@softarc/native-federation')).rebuildForFederation
-      );
-    });
-
     beforeEach(() => {
       fakeWatcher.options = undefined;
       fakeWatcher.added = [];
       fakeWatcher.closes = 0;
-      rebuildForFederation.mockClear();
     });
 
     const watch = (options: Partial<BuilderModule.EsBuildBuilder['options']> = {}) =>
@@ -718,8 +682,8 @@ describe('runEsBuildBuilder', () => {
 
         const added = posix(path.join(root, 'libs/ui/new-file.ts'));
         change(added);
-        await vi.waitFor(() => expect(rebuildForFederation).toHaveBeenCalledTimes(1));
-        expect(rebuildForFederation.mock.calls[0]![3]).toEqual([added]);
+        await vi.waitFor(() => expect(rebuilds.spy).toHaveBeenCalledTimes(1));
+        expect(rebuilds.spy.mock.calls[0]![0]!.modifiedFiles).toEqual([added]);
       } finally {
         await builder.close();
       }
@@ -759,7 +723,7 @@ describe('runEsBuildBuilder', () => {
       try {
         change(posix(path.join(root, 'dist-watch/remoteEntry.json')));
         await new Promise(resolve => setTimeout(resolve, 100));
-        expect(rebuildForFederation).not.toHaveBeenCalled();
+        expect(rebuilds.spy).not.toHaveBeenCalled();
       } finally {
         await builder.close();
       }
@@ -782,10 +746,10 @@ describe('runEsBuildBuilder', () => {
 
         change(posix(path.join(root, 'node_modules/.cache/nf-watch-root/watch-root/x.json')));
         await new Promise(resolve => setTimeout(resolve, 100));
-        expect(rebuildForFederation).not.toHaveBeenCalled();
+        expect(rebuilds.spy).not.toHaveBeenCalled();
 
         change(posix(path.join(root, 'env.ts')));
-        await vi.waitFor(() => expect(rebuildForFederation).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(rebuilds.spy).toHaveBeenCalledTimes(1));
       } finally {
         await builder.close();
       }
@@ -798,17 +762,19 @@ describe('runEsBuildBuilder', () => {
         expect(watched(true)).toEqual([linkedDir]);
 
         change(`${linkedDir}/index.js`);
-        await vi.waitFor(() => expect(rebuildForFederation).toHaveBeenCalledTimes(1));
-        expect(rebuildForFederation.mock.calls[0]![3]).toEqual([`${linkedDir}/index.js`]);
+        await vi.waitFor(() => expect(rebuilds.spy).toHaveBeenCalledTimes(1));
+        expect(rebuilds.spy.mock.calls[0]![0]!.modifiedFiles).toEqual([`${linkedDir}/index.js`]);
       } finally {
         await builder.close();
       }
     });
 
-    it('leaves linked shared packages unwatched by default', async () => {
+    it('leaves linked shared packages unwatched by default, and says so', async () => {
+      const notice = vi.spyOn(logger, 'notice');
       const builder = await watch();
       try {
         expect(watched(true)).toEqual([]);
+        expect(notice).toHaveBeenCalledWith(expect.stringContaining("'watchLinkedDeps'"));
       } finally {
         await builder.close();
       }
@@ -817,9 +783,9 @@ describe('runEsBuildBuilder', () => {
     // Stands in for a rebuild that is still running: like a real one, it only winds down a
     // moment after its signal aborts.
     const hangUntilAborted = (onSettled: () => void = () => undefined) =>
-      rebuildForFederation.mockImplementationOnce((...args: unknown[]) => {
+      rebuilds.spy.mockImplementationOnce(opts => {
         const { promise, reject } = Promise.withResolvers<never>();
-        (args[4] as AbortSignal).addEventListener('abort', () =>
+        opts!.signal!.addEventListener('abort', () =>
           setTimeout(() => {
             onSettled();
             reject(new AbortedError('[spec] aborted'));
@@ -838,11 +804,11 @@ describe('runEsBuildBuilder', () => {
         hangUntilAborted();
 
         change(first);
-        await vi.waitFor(() => expect(rebuildForFederation).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(rebuilds.spy).toHaveBeenCalledTimes(1));
         change(second);
-        await vi.waitFor(() => expect(rebuildForFederation).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(rebuilds.spy).toHaveBeenCalledTimes(2));
 
-        expect((rebuildForFederation.mock.calls[1]![3] as string[]).sort()).toEqual(
+        expect(rebuilds.spy.mock.calls[1]![0]!.modifiedFiles!.sort()).toEqual(
           [first, second].sort()
         );
       } finally {
@@ -858,7 +824,7 @@ describe('runEsBuildBuilder', () => {
       });
 
       change(posix(path.join(root, 'src/watched.ts')));
-      await vi.waitFor(() => expect(rebuildForFederation).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(rebuilds.spy).toHaveBeenCalledTimes(1));
       await builder.close();
 
       expect(settled).toBe(true);
@@ -874,6 +840,64 @@ describe('runEsBuildBuilder', () => {
       await builder.close();
 
       expect(fakeWatcher.closes).toBe(1);
+    });
+
+    it('says why a rebuild failed, without verbose', async () => {
+      const error = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      const builder = await watch();
+      try {
+        rebuilds.spy.mockRejectedValueOnce(new Error('<REASON>'));
+        change(posix(path.join(root, 'src/watched.ts')));
+        await vi.waitFor(() =>
+          expect(error).toHaveBeenCalledWith(expect.stringContaining('<REASON>'))
+        );
+      } finally {
+        await builder.close();
+        error.mockRestore();
+      }
+    });
+
+    // esbuild and core both read it once.
+    it('asks for a restart when the tsconfig changes', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+      const builder = await watch();
+      try {
+        expect(watched(false)).toContain(posix(path.join(root, 'tsconfig.json')));
+        change(posix(path.join(root, 'tsconfig.json')));
+        await vi.waitFor(() =>
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('Restart the build'))
+        );
+      } finally {
+        await builder.close();
+        warn.mockRestore();
+      }
+    });
+
+    // Core's watcher keeps every changed path until then.
+    it('clears the watcher when it takes the changes', async () => {
+      fakeWatcher.clears = 0;
+      const builder = await watch();
+      try {
+        change(posix(path.join(root, 'src/watched.ts')));
+        await vi.waitFor(() => expect(rebuilds.spy).toHaveBeenCalledTimes(1));
+        expect(fakeWatcher.clears).toBe(1);
+      } finally {
+        await builder.close();
+      }
+    });
+
+    // An open watcher keeps the process of a failed build alive.
+    it('closes the watcher when the first build fails', async () => {
+      const error = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      const closes = fakeWatcher.closes;
+      const failing = {
+        name: 'failing',
+        setup: (build: PluginBuild) => void build.onStart(() => ({ errors: [{ text: '<FAIL>' }] })),
+      };
+
+      await expect(watch({ adapterConfig: { plugins: [failing] } })).rejects.toThrow('<FAIL>');
+      expect(fakeWatcher.closes).toBe(closes + 1);
+      error.mockRestore();
     });
 
     it('hands a custom watch port to the file watcher', async () => {
