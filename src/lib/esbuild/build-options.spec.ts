@@ -249,8 +249,9 @@ describe('sourceBuildOptions', () => {
       ).options.plugins!.map(p => p.name);
 
     // User plugins keep the first say on a require(), as they had before the CommonJS plugin.
-    expect(names({})).toEqual(['user', 'commonjs']);
+    expect(names({})).toEqual(['commonjs-stubs', 'user', 'commonjs']);
     expect(names({ '/workspace/libs/ui/index.ts': '@fixture/ui' })).toEqual([
+      'commonjs-stubs',
       'nf-shared-mappings',
       'user',
       'commonjs',
@@ -280,7 +281,7 @@ describe('sourceBuildOptions', () => {
 
     beforeAll(() => {
       root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nf-esbuild-source-')));
-      for (const name of ['shared-lib', '@fixture/ui']) {
+      for (const name of ['shared-lib', '@fixture/ui', 'dotted.js']) {
         write(
           `node_modules/${name}/package.json`,
           JSON.stringify({ name, exports: { '.': './index.mjs' } })
@@ -292,6 +293,11 @@ describe('sourceBuildOptions', () => {
       write(
         'node_modules/legacy-optional/index.js',
         `exports.v = 'fallback';\ntry { exports.v = require('shared-lib/sub').v; } catch {}\n`
+      );
+      write('node_modules/legacy-dotted/index.js', `exports.v = require('dotted.js').v;\n`);
+      write(
+        'node_modules/legacy-readline/index.js',
+        `exports.v = 'fallback';\ntry { exports.v = typeof require('readline/promises').Readline; } catch {}\n`
       );
       write('node_modules/legacy-node/index.js', `exports.v = require('path').posix.sep;\n`);
     });
@@ -309,7 +315,7 @@ describe('sourceBuildOptions', () => {
         request({
           kind: 'exposed',
           entryPoints: [{ fileName: path.join(root, 'src/exposed.ts'), outName: 'exposed.js' }],
-          external: ['shared-lib', '@fixture/ui'],
+          external: ['shared-lib', '@fixture/ui', 'dotted.js'],
           mappedPaths: { [path.join(root, 'libs/ui/index.ts')]: '@fixture/ui' },
           outdir: path.join(root, 'dist'),
           ...overrides,
@@ -336,6 +342,29 @@ describe('sourceBuildOptions', () => {
 
     it('gives it a builtin on node', async () => {
       expect(await run('legacy-node', { platform: 'node' })).toBe('/');
+    });
+
+    it('gives it a builtin that esbuild does not know', async () => {
+      expect(await run('legacy-readline', { platform: 'node' })).toBe('function');
+    });
+
+    // e.g. `chart.js`, which such a hook would read as a file.
+    it('keeps the internal modules out of the hooks of a user plugin', async () => {
+      const seen: string[] = [];
+      const user: esbuild.Plugin = {
+        name: 'user',
+        setup(build) {
+          build.onResolve({ filter: /.*/ }, args => void seen.push(args.path));
+          build.onLoad({ filter: /\.[jt]sx?$/ }, args => ({
+            contents: fs.readFileSync(args.path, 'utf8'),
+            loader: 'ts',
+          }));
+        },
+      };
+
+      expect(await run('legacy-dotted', {}, { plugins: [user] })).toBe('dotted.js');
+      expect(seen).toContain('dotted.js');
+      expect(seen.filter(p => p.startsWith('esm:'))).toEqual([]);
     });
 
     // As an import, the missing subpath would stop the whole module from loading.

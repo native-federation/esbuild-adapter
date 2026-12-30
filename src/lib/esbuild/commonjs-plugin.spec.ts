@@ -177,6 +177,41 @@ describe('createCommonJsPlugin', () => {
     expect(code).not.toMatch(/__require\("(node:)?(fs|path)"\)/);
   });
 
+  // esbuild doesn't know these builtins, unlike the ones above.
+  it.each(['readline/promises', 'inspector/promises'])('imports the builtin %s', async name => {
+    const requiring = path.join(ws, 'newer-builtin.js');
+    fs.writeFileSync(requiring, `module.exports = require('${name}');\n`);
+
+    const code = await bundle([requiring], [createCommonJsPlugin([])], { platform: 'node' });
+
+    expect(code).toContain(`from "${name}"`);
+  });
+
+  // e.g. a polyfill for a builtin, which core lists as external for browser bundles.
+  it.each(['browser', 'node'] as const)(
+    'lets a later plugin redirect a required external on %s',
+    async platform => {
+      const redirect: esbuild.Plugin = {
+        name: 'redirect',
+        setup(build) {
+          build.onResolve({ filter: /^readline\/promises$/ }, () => ({
+            path: entry('fake-react'),
+          }));
+        },
+      };
+      const requiring = path.join(ws, 'redirected.js');
+      fs.writeFileSync(requiring, `module.exports = require('readline/promises');\n`);
+      const code = await bundle(
+        [requiring],
+        [createCommonJsPlugin(['readline/promises']), redirect],
+        { platform }
+      );
+
+      expect(code).toContain('createElement');
+      expect(code).not.toContain('from "readline/promises"');
+    }
+  );
+
   it('leaves requires alone when the output is not ESM', async () => {
     const code = await bundle([entry('fake-dom')], [createCommonJsPlugin(EXTERNAL)], {
       format: 'cjs',

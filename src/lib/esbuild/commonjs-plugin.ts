@@ -1,5 +1,5 @@
-import type { Plugin } from 'esbuild';
-import { isBuiltin } from 'module';
+import type { Plugin, PluginBuild } from 'esbuild';
+import { builtinModules, isBuiltin } from 'module';
 
 const NAMESPACE = 'nf-cjs-external';
 const ESM_PREFIX = 'esm:';
@@ -17,6 +17,17 @@ export function createCommonJsPlugin(external: string[], { subpaths = true } = {
       const { format, platform } = build.initialOptions;
       if (format !== 'esm') return;
 
+      registerStubs(build);
+      if (platform === 'node') {
+        // esbuild doesn't know `readline/promises` and `inspector/promises`. Not resolved as
+        // external in a hook: a user plugin may still redirect the import.
+        const subpathBuiltins = builtinModules.filter(name => name.includes('/'));
+        build.initialOptions.external = [
+          ...(build.initialOptions.external ?? []),
+          ...subpathBuiltins,
+        ];
+      }
+
       // esbuild externalizes builtins on node without them being listed.
       const isExternal =
         platform === 'node'
@@ -24,25 +35,34 @@ export function createCommonJsPlugin(external: string[], { subpaths = true } = {
           : matchesExternal;
 
       build.onResolve({ filter: /.*/ }, args => {
-        if (args.namespace === NAMESPACE && args.path.startsWith(ESM_PREFIX)) {
-          return { path: args.path, namespace: NAMESPACE };
-        }
         if (args.kind !== 'require-call' || !isExternal(args.path)) return undefined;
         return { path: args.path, namespace: NAMESPACE };
       });
-
-      build.onLoad({ filter: /.*/, namespace: NAMESPACE }, args => {
-        if (args.path.startsWith(ESM_PREFIX)) {
-          const specifier = JSON.stringify(args.path.slice(ESM_PREFIX.length));
-          return { contents: `import * as ns from ${specifier};\nexport { ns };\n`, loader: 'js' };
-        }
-        return {
-          contents: `module.exports = (${TO_MODULE_EXPORTS})(require(${JSON.stringify(ESM_PREFIX + args.path)}).ns);\n`,
-          loader: 'js',
-        };
-      });
     },
   };
+}
+
+// For when createCommonJsPlugin runs after user plugins: their hooks would otherwise get the stubs.
+export function createCommonJsStubsPlugin(): Plugin {
+  return { name: 'commonjs-stubs', setup: registerStubs };
+}
+
+function registerStubs(build: PluginBuild): void {
+  build.onResolve({ filter: new RegExp(`^${ESM_PREFIX}`), namespace: NAMESPACE }, args => ({
+    path: args.path,
+    namespace: NAMESPACE,
+  }));
+
+  build.onLoad({ filter: /.*/, namespace: NAMESPACE }, args => {
+    if (args.path.startsWith(ESM_PREFIX)) {
+      const specifier = JSON.stringify(args.path.slice(ESM_PREFIX.length));
+      return { contents: `import * as ns from ${specifier};\nexport { ns };\n`, loader: 'js' };
+    }
+    return {
+      contents: `module.exports = (${TO_MODULE_EXPORTS})(require(${JSON.stringify(ESM_PREFIX + args.path)}).ns);\n`,
+      loader: 'js',
+    };
+  });
 }
 
 // Core's synthesized CJS entries export `default` (the real module.exports) plus each of its keys
