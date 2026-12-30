@@ -1,7 +1,9 @@
 import type * as esbuild from 'esbuild';
 import * as path from 'path';
-import type { EntryPoint, NFBuildAdapterOptions } from '@softarc/native-federation/domain';
+import type { NFBundleOptions } from '@softarc/native-federation/domain';
+import type { EsBuildAdapterOptions } from '../domain/adapter-config.contract.js';
 import type { ResolvedAdapterConfig } from './resolve-config.js';
+import { createBareImportsPlugin } from './bare-imports-plugin.js';
 import { createCommonJsPlugin, createCommonJsStubsPlugin } from './commonjs-plugin.js';
 import { createSharedMappingsPlugin } from './shared-mappings-plugin.js';
 
@@ -10,15 +12,12 @@ const SHARED_EXTENSIONS = ['.mjs', '.js', '.cjs'];
 
 // Exposed modules and shared mappings: the user's own code.
 export function sourceBuildOptions(
-  request: NFBuildAdapterOptions,
+  request: NFBundleOptions,
   config: ResolvedAdapterConfig,
-  absWorkingDir: string
-): { options: esbuild.BuildOptions; entryPoints: EntryPoint[] } {
-  const dev = !!request.dev;
-  const hasMappings = Object.keys(request.mappedPaths).length > 0;
-
-  const options: esbuild.BuildOptions = {
-    ...requestOptions(request, absWorkingDir, request.entryPoints),
+  { workspaceRoot, dev = false, tsConfig }: EsBuildAdapterOptions
+): esbuild.BuildOptions {
+  return {
+    ...requestOptions(request, workspaceRoot),
     write: false,
     metafile: true,
     bundle: true,
@@ -29,45 +28,46 @@ export function sourceBuildOptions(
     loader: config.loader,
     define: config.define,
     preserveSymlinks: config.preserveSymlinks,
-    tsconfig: request.tsConfigPath,
+    // Without a tsconfig, esbuild would look for one per file. Core's analyzer doesn't, so it would
+    // miss the packages behind an alias and they would be inlined.
+    ...(tsConfig ? { tsconfig: tsConfig } : { tsconfigRaw: '{}' }),
     resolveExtensions: withDefaults(SOURCE_EXTENSIONS, config.resolveExtensions),
     plugins: [
       createCommonJsStubsPlugin(),
-      ...(hasMappings ? [createSharedMappingsPlugin(request.mappedPaths)] : []),
+      ...(request.resolveMappingImport
+        ? [createSharedMappingsPlugin(request.resolveMappingImport)]
+        : []),
       // Before the CommonJS plugin, so a user plugin can still answer a require() itself.
       ...config.plugins,
-      // An import of a subpath that isn't shared would keep the whole module from loading, also
-      // when the require() is optional.
-      createCommonJsPlugin(request.external, { subpaths: false }),
+      createCommonJsPlugin(request.bareImports),
+      createBareImportsPlugin(request.bareImports),
     ],
   };
-  return { options, entryPoints: request.entryPoints };
 }
 
 // Shared npm packages. Their output is cached across builds, so every option derived from the
-// adapter config lives in sharedPackageOptions, which the externals cache key is built from.
+// adapter config lives in sharedPackageOptions, which the shared cache key is built from.
 export function sharedBuildOptions(
-  request: NFBuildAdapterOptions,
+  request: NFBundleOptions,
   config: ResolvedAdapterConfig,
-  absWorkingDir: string
-): { options: esbuild.BuildOptions; entryPoints: EntryPoint[] } {
-  const { fileReplacements, plugins, ...options } = sharedPackageOptions(config, !!request.dev);
-  // esbuild reports a replaced entry under its replacement file, so entry names are matched
-  // against these copies; core's own entry points keep their original file.
+  { workspaceRoot, dev = false }: EsBuildAdapterOptions
+): esbuild.BuildOptions {
+  const { fileReplacements, plugins, ...options } = sharedPackageOptions(config, dev);
   const entryPoints = request.entryPoints.map(ep => ({
     ...ep,
     fileName: replaceSuffix(ep.fileName, fileReplacements),
   }));
 
   return {
-    options: {
-      ...options,
-      ...requestOptions(request, absWorkingDir, entryPoints),
-      // Doesn't change the output, so it's kept out of sharedPackageOptions and the cache key.
-      metafile: true,
-      plugins: [createCommonJsPlugin(request.external), ...plugins],
-    },
-    entryPoints,
+    ...options,
+    ...requestOptions({ ...request, entryPoints }, workspaceRoot),
+    // Doesn't change the output, so it's kept out of sharedPackageOptions and the cache key.
+    metafile: true,
+    plugins: [
+      createCommonJsPlugin(request.bareImports),
+      ...plugins,
+      createBareImportsPlugin(request.bareImports),
+    ],
   };
 }
 
@@ -90,19 +90,18 @@ export function sharedPackageOptions(config: ResolvedAdapterConfig, dev: boolean
   } satisfies esbuild.BuildOptions & { fileReplacements: Record<string, string> };
 }
 
-function requestOptions(
-  request: NFBuildAdapterOptions,
-  absWorkingDir: string,
-  entryPoints: EntryPoint[]
-) {
+function requestOptions(request: NFBundleOptions, absWorkingDir: string) {
   return {
     absWorkingDir,
-    entryPoints: entryPoints.map(ep => ({ in: ep.fileName, out: path.parse(ep.outName).name })),
+    entryPoints: request.entryPoints.map(ep => ({
+      in: ep.fileName,
+      out: path.parse(ep.outName).name,
+    })),
     outdir: request.outdir,
-    entryNames: request.hash ? '[name]-[hash]' : '[name]',
-    external: request.external,
-    splitting: !!request.chunks,
-    platform: request.platform === 'node' ? 'node' : 'browser',
+    // Core names the files by content.
+    entryNames: '[name]',
+    splitting: request.chunks,
+    platform: request.platform ?? 'browser',
   } satisfies esbuild.BuildOptions;
 }
 

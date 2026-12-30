@@ -1,5 +1,7 @@
 import type { Plugin, PluginBuild } from 'esbuild';
 import { builtinModules, isBuiltin } from 'module';
+import { matchesName } from '@softarc/native-federation/internal';
+import { withoutTrailingSlash } from './bare-imports-plugin.js';
 
 const NAMESPACE = 'nf-cjs-external';
 const ESM_PREFIX = 'esm:';
@@ -8,8 +10,11 @@ const ESM_PREFIX = 'esm:';
 // in ESM output on node). Each such require is routed to a CJS stub that gets the external through
 // an ESM stub instead, so the import stays a real top-level import. Files are never converted, so
 // everything else keeps esbuild's own CJS interop.
-export function createCommonJsPlugin(external: string[], { subpaths = true } = {}): Plugin {
-  const matchesExternal = createExternalMatcher(external, { subpaths });
+export function createCommonJsPlugin(bareImports: readonly string[]): Plugin {
+  // Not the subpaths of a name: an import of one that isn't shared would keep the whole file from
+  // loading, also when the require() is optional.
+  const isListed = (name: string) =>
+    bareImports.some(bare => (bare.includes('*') ? matchesName(name, bare) : name === bare));
 
   return {
     name: 'commonjs',
@@ -28,15 +33,12 @@ export function createCommonJsPlugin(external: string[], { subpaths = true } = {
         ];
       }
 
-      // esbuild externalizes builtins on node without them being listed.
-      const isExternal =
-        platform === 'node'
-          ? (specifier: string) => isBuiltin(specifier) || matchesExternal(specifier)
-          : matchesExternal;
-
-      build.onResolve({ filter: /.*/ }, args => {
-        if (args.kind !== 'require-call' || !isExternal(args.path)) return undefined;
-        return { path: args.path, namespace: NAMESPACE };
+      build.onResolve({ filter: /.*/ }, ({ kind, path }) => {
+        if (kind !== 'require-call') return undefined;
+        const name = withoutTrailingSlash(path);
+        // esbuild externalizes builtins on node without them being listed.
+        const isExternal = isListed(name) || (platform === 'node' && isBuiltin(path));
+        return isExternal ? { path: name, namespace: NAMESPACE } : undefined;
       });
     },
   };
@@ -85,27 +87,3 @@ const TO_MODULE_EXPORTS = `function (ns) {
     return Object.defineProperty(result, key, { enumerable: true, get: function () { return ns[key]; } });
   }, Object.defineProperty({}, '__esModule', { value: true }));
 }`;
-
-// Mirrors esbuild's `external` matching: exact names, their subpaths, and `*` wildcards.
-export function createExternalMatcher(
-  external: string[],
-  { subpaths = true } = {}
-): (specifier: string) => boolean {
-  const names = new Set(external.filter(ext => !ext.includes('*')));
-  const wildcards = external
-    .filter(ext => ext.includes('*'))
-    .map(ext => new RegExp(`^${ext.split('*').map(escapeRegExp).join('.*')}$`));
-
-  return specifier => {
-    if (names.has(specifier) || wildcards.some(re => re.test(specifier))) return true;
-    if (!subpaths) return false;
-    for (let i = specifier.indexOf('/'); i > 0; i = specifier.indexOf('/', i + 1)) {
-      if (names.has(specifier.slice(0, i))) return true;
-    }
-    return false;
-  };
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}

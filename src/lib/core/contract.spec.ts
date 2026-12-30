@@ -1,0 +1,348 @@
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import { createRequire } from 'module';
+import * as os from 'os';
+import * as path from 'path';
+import * as url from 'url';
+import type { Plugin } from 'esbuild';
+import { federationBuilder, type FederationInfo } from '@softarc/native-federation';
+import { logger } from '@softarc/native-federation/internal';
+import { typescriptAnalyzer } from '@softarc/native-federation-typescript-analyzer';
+import { runEsBuildBuilder } from './builder.js';
+import { createEsBuildAdapter } from './esbuild-adapter.js';
+
+// "Testing an adapter" in core's docs/architecture/build-adapter.md: real builds through core from
+// an empty cache, whose rebuilds must equal a fresh build and may not warn. Core 5.0.0 waits for it.
+let root: string;
+
+const abs = (file: string) => path.join(root, file);
+const posix = (file: string) => file.split(path.sep).join('/');
+
+function write(file: string, contents: string): void {
+  fs.mkdirSync(path.dirname(abs(file)), { recursive: true });
+  fs.writeFileSync(abs(file), contents);
+}
+
+function pkg(name: string, contents: string, type = 'commonjs', extra = {}): void {
+  const manifest = { name, version: '1.0.0', type, main: 'index.js', ...extra };
+  write(`node_modules/${name}/package.json`, JSON.stringify(manifest));
+  write(`node_modules/${name}/index.js`, contents);
+}
+
+const SOURCES = {
+  'libs/ui/index.ts': `export * from './button';\nexport * from './theme';\n`,
+  'libs/ui/button.ts': `export const button = (s: string) => '[' + s + ']';\n`,
+  'libs/ui/theme.ts': `export const theme = 'light';\n`,
+  // Deep imports into the other library; only what its barrel exports may be rewritten.
+  'libs/data/index.ts': [
+    `import { theme } from '../ui/theme';`,
+    `export const data = () => 'data:' + theme;`,
+    '',
+  ].join('\n'),
+  'src/a.ts': [
+    `import state from 'cjs-state';`,
+    `import legacy from 'legacy';`,
+    `import { greet } from 'esm-dep';`,
+    `import { button } from '@org/ui';`,
+    `import text from 'side:text';`,
+    `import './a.css';`,
+    `export const a = () => [button(greet('a')), state.name, legacy.name, text].join();`,
+    '',
+  ].join('\n'),
+  'src/a.css': `@import 'esm-dep/style.css';\n.a { color: red; }\n`,
+  'src/b.ts': [
+    `import { data } from '@org/data';`,
+    `import { common } from './common';`,
+    `export const b = async () => data() + common + (await import('./lazy')).lazy;`,
+    '',
+  ].join('\n'),
+  'src/common.ts': `export const common = ':common:';\n`,
+  'src/lazy.ts': `import { common } from './common';\nexport const lazy = 'lazy' + common;\n`,
+  'side.txt': 'side-text',
+};
+
+// Reads a file esbuild does not know about.
+const sidePlugin: Plugin = {
+  name: 'side',
+  setup(build) {
+    build.onResolve({ filter: /^side:text$/ }, () => ({ path: 'text', namespace: 'side' }));
+    build.onLoad({ filter: /.*/, namespace: 'side' }, () => ({
+      contents: fs.readFileSync(abs('side.txt'), 'utf8'),
+      loader: 'text',
+      watchFiles: [abs('side.txt')],
+    }));
+  },
+};
+
+beforeAll(() => {
+  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nf-esbuild-contract-')));
+  const dependencies = { 'cjs-state': '1.0.0', 'cjs-user': '1.0.0', 'esm-dep': '1.0.0' };
+  write(
+    'package.json',
+    JSON.stringify({ name: 'app', version: '1.0.0', type: 'module', dependencies })
+  );
+  write(
+    'tsconfig.json',
+    JSON.stringify({
+      compilerOptions: {
+        target: 'es2022',
+        module: 'esnext',
+        moduleResolution: 'bundler',
+        paths: { '@org/ui': ['./libs/ui/index.ts'], '@org/data': ['./libs/data/index.ts'] },
+      },
+    })
+  );
+  write(
+    'federation.config.mjs',
+    `import { fromPackageJson, fromTsConfig, withNativeFederation } from '@softarc/native-federation/config';
+export default withNativeFederation({
+  name: 'app',
+  exposes: { './a': './src/a.ts', './b': './src/b.ts' },
+  shared: fromPackageJson('package.json'),
+  sharedMappings: fromTsConfig('tsconfig.json'),
+});
+`
+  );
+  pkg(
+    'esm-dep',
+    `import user from 'cjs-user';\nexport const greet = s => user.hello + s;\n`,
+    'module',
+    {
+      exports: { '.': './index.js', './style.css': './style.css' },
+    }
+  );
+  write('node_modules/esm-dep/style.css', `.dep { color: blue; }\n`);
+  pkg('cjs-state', `exports.name = 'state';\n`);
+  // A trailing slash asks for the installed package, not a builtin.
+  pkg('cjs-user', `exports.hello = require('cjs-state/').name + ':';\n`);
+  // Not shared, so it is inlined into the exposed module.
+  pkg('legacy', `exports.name = 'legacy-' + require('cjs-state').name;\n`);
+
+  const core = createRequire(import.meta.url).resolve('@softarc/native-federation/package.json');
+  fs.mkdirSync(abs('node_modules/@softarc'), { recursive: true });
+  fs.symlinkSync(path.dirname(core), abs('node_modules/@softarc/native-federation'), 'junction');
+});
+
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+let warnings: string[];
+
+beforeEach(() => {
+  for (const [file, contents] of Object.entries(SOURCES)) write(file, contents);
+  warnings = [];
+  vi.spyOn(logger, 'warn').mockImplementation(message => void warnings.push(String(message)));
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+let run = 0;
+
+async function open({ dev = true } = {}) {
+  const outputPath = `dist/${++run}`;
+  const tsConfig = abs('tsconfig.json');
+  const adapter = createEsBuildAdapter(
+    { plugins: [sidePlugin] },
+    { workspaceRoot: root, dev, tsConfig }
+  );
+  const build = vi.spyOn(adapter, 'build');
+  const fb = await federationBuilder.init({
+    options: {
+      workspaceRoot: root,
+      outputPath,
+      federationConfig: 'federation.config.mjs',
+      dev,
+      cacheRoot: `cache/${run}`,
+      analyzer: typescriptAnalyzer({ tsConfig }),
+    },
+    adapter,
+  });
+  return { fb, build, outputPath };
+}
+
+// esbuild's comments name the cache folder, which differs per run.
+const read = (outputPath: string, file: string) =>
+  fs.readFileSync(abs(path.join(outputPath, file)), 'utf8').replaceAll(/cache\/\d+\//g, 'cache/');
+
+// remoteEntry.json and the bytes of every file it leads to. Stale files of earlier rebuilds may
+// stay behind, so the folder itself is not compared.
+function published(outputPath: string): Record<string, string> {
+  const files: Record<string, string> = {
+    'remoteEntry.json': read(outputPath, 'remoteEntry.json'),
+  };
+  const present = new Set(fs.readdirSync(abs(outputPath)));
+  const queue = Object.values(files);
+  while (queue.length) {
+    for (const [file] of queue.pop()!.matchAll(/[\w@.~-]+\.(?:js|css)\b/g)) {
+      if (files[file] !== undefined || !present.has(file)) continue;
+      queue.push((files[file] = read(outputPath, file)));
+    }
+  }
+  return files;
+}
+
+async function fresh(): Promise<Record<string, string>> {
+  const { fb, outputPath } = await open();
+  await fb.build();
+  await fb.close();
+  return published(outputPath);
+}
+
+// Loads the exposed modules in Node with the build's own names, as an import map would.
+function execute(info: FederationInfo, outputPath: string): string {
+  const { imports } = JSON.parse(read(outputPath, 'importmap.json')) as {
+    imports: Record<string, string>;
+  };
+  const names = Object.fromEntries(
+    Object.entries(imports).map(([name, file]) => [
+      name,
+      url.pathToFileURL(abs(path.join(outputPath, file))).href,
+    ])
+  );
+  const file = (key: string) =>
+    url.pathToFileURL(
+      abs(path.join(outputPath, info.exposes.find(e => e.key === key)!.outFileName))
+    ).href;
+  write(`${outputPath}/package.json`, '{"type":"module"}');
+  write(
+    `${outputPath}/run.mjs`,
+    `import { registerHooks } from 'node:module';
+const names = ${JSON.stringify(names)};
+registerHooks({ resolve: (s, c, next) => (names[s] ? { url: names[s], shortCircuit: true } : next(s, c)) });
+const { a } = await import(${JSON.stringify(file('./a'))});
+const { b } = await import(${JSON.stringify(file('./b'))});
+console.log(a() + '|' + (await b()));
+`
+  );
+  return execFileSync(process.execPath, [abs(`${outputPath}/run.mjs`)], {
+    encoding: 'utf8',
+    stdio: 'pipe',
+  }).trim();
+}
+
+describe('the adapter contract, through core', () => {
+  it.each([true, false])('builds output that runs (dev=%s)', async dev => {
+    const { fb, outputPath } = await open({ dev });
+    await fb.build();
+    await fb.close();
+
+    expect(fb.federationInfo.shared.map(s => s.packageName).sort()).toEqual([
+      '@org/data',
+      '@org/ui',
+      'cjs-state',
+      'cjs-user',
+      'esm-dep',
+    ]);
+    expect(execute(fb.federationInfo, outputPath)).toBe(
+      '[state:a],state,legacy-state,side-text|data:light:common:lazy:common:'
+    );
+    expect(warnings).toEqual([]);
+  });
+
+  it('bundles a stylesheet of a shared package, which no import map can resolve', async () => {
+    const { fb, outputPath } = await open();
+    await fb.build();
+    await fb.close();
+
+    const css = fs.readdirSync(abs(outputPath)).filter(f => f.endsWith('.css'));
+    const text = css.map(f => read(outputPath, f)).join('\n');
+    expect(text).toContain('.dep');
+    expect(text).not.toContain('@import');
+  });
+
+  it.each([
+    ['an exposed module', 'src/common.ts', `export const common = ':edited:';\n`],
+    ['a file of a mapping', 'libs/ui/button.ts', `export const button = (s: string) => s;\n`],
+    // `theme` no longer comes from the barrel, so the deep import must turn into a copy.
+    ['a barrel that drops a name', 'libs/ui/index.ts', `export * from './button';\n`],
+    ['a file only a plugin reads', 'side.txt', 'edited-text'],
+  ])('rebuilds %s to what a fresh build gives', async (name, file, contents) => {
+    const { fb, build, outputPath } = await open();
+    await fb.build();
+    expect([...fb.inputs].map(posix)).toContain(posix(abs(file)));
+
+    build.mockClear();
+    write(file, contents);
+    await fb.build({ modifiedFiles: [posix(abs(file))] });
+    expect(build).toHaveBeenCalled();
+    // Something is left alone: a rebuild is not a full build.
+    expect(build.mock.calls.length).toBeLessThan(6);
+    expect([...fb.inputs].map(posix)).toContain(posix(abs(file)));
+    await fb.close();
+
+    const rebuilt = [...warnings];
+    expect(published(outputPath)).toEqual(await fresh());
+    expect(rebuilt).toEqual(
+      name.startsWith('a barrel') ? [expect.stringContaining('does not re-export theme')] : []
+    );
+  });
+
+  it('reports the tsconfig as an input', async () => {
+    const { fb } = await open();
+    await fb.build();
+    await fb.close();
+
+    expect([...fb.inputs].map(posix)).toContain(posix(abs('tsconfig.json')));
+  });
+
+  it('recovers from a syntax error', async () => {
+    const { fb, outputPath } = await open();
+    await fb.build();
+
+    const modifiedFiles = [posix(abs('src/common.ts'))];
+    write('src/common.ts', `export const common = ;\n`);
+    await expect(fb.build({ modifiedFiles })).rejects.toThrow();
+    write('src/common.ts', `export const common = ':fixed:';\n`);
+    await fb.build({ modifiedFiles });
+    await fb.close();
+
+    expect(published(outputPath)).toEqual(await fresh());
+  });
+});
+
+// With core's own file watcher; builder.spec.ts replaces it.
+describe('watch mode on real files', () => {
+  async function watch(plugins: Plugin[]) {
+    const outputPath = `dist/${++run}`;
+    const builder = await runEsBuildBuilder('federation.config.mjs', {
+      workspaceRoot: root,
+      outputPath,
+      cachePath: `cache/${run}`,
+      dev: true,
+      watch: true,
+      rebuildDelay: 20,
+      adapterConfig: { plugins },
+    });
+    const output = () => Object.values(published(outputPath)).join('\n');
+    return { builder, output };
+  }
+
+  it('picks up a file only a plugin reads', async () => {
+    const { builder, output } = await watch([sidePlugin]);
+    try {
+      write('side.txt', 'watched-text');
+      await vi.waitFor(() => expect(output()).toContain('watched-text'), { timeout: 5000 });
+    } finally {
+      await builder.close();
+    }
+  });
+
+  it('does not lose a save in a mapping during the first build', async () => {
+    let saved = false;
+    const saveOnce: Plugin = {
+      name: 'save-once',
+      setup: build =>
+        build.onEnd(({ metafile }) => {
+          // Once a bundle has read the old contents.
+          if (saved || !metafile!.inputs['libs/ui/theme.ts']) return;
+          saved = true;
+          write('libs/ui/theme.ts', `export const theme = 'saved-early';\n`);
+        }),
+    };
+    const { builder, output } = await watch([sidePlugin, saveOnce]);
+    try {
+      await vi.waitFor(() => expect(output()).toContain('saved-early'), { timeout: 5000 });
+    } finally {
+      await builder.close();
+    }
+  });
+});

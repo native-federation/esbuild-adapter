@@ -6,8 +6,11 @@ export type ReplacementConfig = {
 };
 
 export interface EsBuildAdapterOptions {
-  // esbuild's working dir: relative paths and output hashes resolve against it. Defaults to cwd.
-  workspaceRoot?: string;
+  // Pass the `workspaceRoot` and `dev` core gets, and the tsconfig its analyzer gets: core can't
+  // check that they agree, and a package only one of them sees is inlined instead of shared.
+  workspaceRoot: string;
+  dev?: boolean;
+  tsConfig?: string;
 }
 
 export interface EsBuildAdapterConfig {
@@ -17,7 +20,7 @@ export interface EsBuildAdapterConfig {
   loader?: { [ext: string]: esbuild.Loader };
   frameworks?: NfFrameworkPlugin[];
   // define and preserveSymlinks skip shared npm packages; see build-options.ts for what reaches
-  // them and invalidates the externals cache.
+  // them and invalidates the shared cache.
   define?: Record<string, string>;
   preserveSymlinks?: boolean;
   target?: string | string[];

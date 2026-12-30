@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import * as esbuild from 'esbuild';
-import type { ExternalsCacheKey } from '@softarc/native-federation/domain';
+import type { SharedCacheKey } from '@softarc/native-federation/domain';
 import type { ResolvedAdapterConfig } from './resolve-config.js';
 import { sharedPackageOptions } from './build-options.js';
 
@@ -25,10 +25,10 @@ export function readKeyedVersions(): KeyedVersions {
 
 // Keyed on the adapter-derived npm bundle options for both modes, so any new option reaches the
 // key by default. Plugins are reduced to their name: the rest is behaviour or per-process state.
-export function createExternalsCacheKey(
+export function createSharedCacheKey(
   config: ResolvedAdapterConfig,
   versions: KeyedVersions = readKeyedVersions()
-): ExternalsCacheKey {
+): SharedCacheKey {
   const optionsFor = (dev: boolean) => {
     const { plugins, fileReplacements, ...options } = sharedPackageOptions(config, dev);
     return stableStringify({

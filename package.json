@@ -50,20 +50,10 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
-    "./config": {
-      "types": "./dist/config.d.ts",
-      "import": "./dist/config.js",
-      "default": "./dist/config.js"
-    },
     "./domain": {
       "types": "./dist/domain.d.ts",
       "import": "./dist/domain.js",
       "default": "./dist/domain.js"
-    },
-    "./frameworks/react": {
-      "types": "./dist/lib/frameworks/react.d.ts",
-      "import": "./dist/lib/frameworks/react.js",
-      "default": "./dist/lib/frameworks/react.js"
     }
   },
   "main": "./dist/index.js",

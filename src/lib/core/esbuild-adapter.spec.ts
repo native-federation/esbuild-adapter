@@ -2,10 +2,9 @@ import type * as esbuildTypes from 'esbuild';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { NFBuildAdapterOptions, NFBundleKind } from '@softarc/native-federation/domain';
+import type { NFBundleKind, NFBundleOptions } from '@softarc/native-federation/domain';
 import { AbortedError } from '@softarc/native-federation/internal';
 import type { EsBuildAdapterConfig } from '../domain/adapter-config.contract.js';
-import type { EsbuildBundlerCache } from '../domain/adapter-context.contract.js';
 import { createEsBuildAdapter } from './esbuild-adapter.js';
 
 // esbuild pins its working dir when it is first loaded, so a chdir inside a test can't show the
@@ -34,22 +33,13 @@ vi.mock('esbuild', async importOriginal => ({
 const esbuild = await import('esbuild');
 
 const workspaceRoot = path.resolve('/workspace/apps/remote');
-const posix = (p: string) => p.split(path.sep).join('/');
 
-const setupOptions = (
-  kind: NFBundleKind,
-  bundlerCache: EsbuildBundlerCache = new Map(),
-  entry = 'src/exposed.ts'
-): NFBuildAdapterOptions<EsbuildBundlerCache> => ({
+const setupOptions = (kind: NFBundleKind, entry = 'src/exposed.ts'): NFBundleOptions => ({
   entryPoints: [{ fileName: path.join(workspaceRoot, entry), outName: 'exposed.js' }],
-  external: [],
+  bareImports: [],
   outdir: path.join(workspaceRoot, 'dist'),
-  mappedPaths: {},
   kind,
-  // Still required by core's typings; the adapter reads only `kind`.
-  isMappingOrExposed: kind !== 'shared',
-  hash: true,
-  cache: { externals: [], bundlerCache, cachePath: path.join(workspaceRoot, '.cache') },
+  chunks: true,
 });
 
 describe('createEsBuildAdapter', () => {
@@ -83,13 +73,6 @@ describe('createEsBuildAdapter', () => {
     }
   );
 
-  it('defaults the working dir to cwd', async () => {
-    const adapter = createEsBuildAdapter({ plugins: [], frameworks: [] });
-    await adapter.setup('bundle', setupOptions('exposed'));
-
-    expect(vi.mocked(esbuild.context).mock.calls[0]![0].absWorkingDir).toBe(process.cwd());
-  });
-
   // esbuild rejects a relative absWorkingDir.
   it('resolves a relative workspace root against cwd', async () => {
     const adapter = createEsBuildAdapter(
@@ -103,47 +86,23 @@ describe('createEsBuildAdapter', () => {
     );
   });
 
-  // Hosts may chdir into the project after creating the adapter; esbuild itself reads cwd per context.
-  it('reads cwd at setup, not when the adapter is created', async () => {
-    const adapter = createEsBuildAdapter({ plugins: [], frameworks: [] });
-    const cwd = process.cwd();
-    process.chdir(os.tmpdir());
-    const setupCwd = process.cwd();
-    try {
-      await adapter.setup('bundle', setupOptions('exposed'));
-    } finally {
-      process.chdir(cwd);
+  // Core hands these to the watcher and matches its changes against them.
+  it.each(['shared', 'mapping', 'exposed'] as const)(
+    'reports the files a %s bundle read as absolute paths, the tsconfig included',
+    async kind => {
+      const adapter = createEsBuildAdapter(
+        { plugins: [] },
+        { workspaceRoot, tsConfig: 'tsconfig.json' }
+      );
+      await adapter.setup('bundle', setupOptions(kind));
+
+      expect((await adapter.build('bundle')).inputs).toEqual([
+        path.join(workspaceRoot, 'src/exposed.ts'),
+        path.join(workspaceRoot, 'libs/ui/index.ts'),
+        path.join(workspaceRoot, 'tsconfig.json'),
+      ]);
     }
-
-    expect(vi.mocked(esbuild.context).mock.calls[0]![0].absWorkingDir).toBe(setupCwd);
-  });
-
-  // The watcher reports changes as absolute posix paths, which must match these keys.
-  it('records the bundled files as absolute posix paths under the workspace root', async () => {
-    const bundlerCache: EsbuildBundlerCache = new Map();
-    const adapter = createEsBuildAdapter({ plugins: [], frameworks: [] }, { workspaceRoot });
-    await adapter.setup('bundle', setupOptions('exposed', bundlerCache));
-    await adapter.build('bundle');
-
-    expect([...bundlerCache.keys()]).toEqual([
-      posix(path.join(workspaceRoot, 'src/exposed.ts')),
-      posix(path.join(workspaceRoot, 'libs/ui/index.ts')),
-    ]);
-  });
-
-  // Shared bundles get a metafile too (for entry names), but npm packages aren't watched.
-  it.each([
-    ['shared', 0],
-    ['mapping', 2],
-    ['exposed', 2],
-  ] as const)('records %s bundle inputs in the bundler cache: %i', async (kind, recorded) => {
-    const bundlerCache: EsbuildBundlerCache = new Map();
-    const adapter = createEsBuildAdapter({ plugins: [], frameworks: [] }, { workspaceRoot });
-    await adapter.setup('bundle', setupOptions(kind, bundlerCache));
-    await adapter.build('bundle');
-
-    expect(bundlerCache.size).toBe(recorded);
-  });
+  );
 
   // esbuild's metafile names a replaced shared entry by its replacement file, not by core's.
   it('names the entry of a shared bundle built from a replacement file', async () => {
@@ -154,16 +113,16 @@ describe('createEsBuildAdapter', () => {
     );
     await adapter.setup('bundle', { ...setupOptions('shared'), outdir });
     (await contextAt(0)).rebuild.mockResolvedValueOnce({
-      outputFiles: [{ path: '/virtual/exposed-ABCDEFGH.js', contents: new Uint8Array() }],
+      outputFiles: [{ path: '/virtual/exposed.js', contents: new Uint8Array() }],
       metafile: {
         inputs: {},
-        outputs: { 'dist/exposed-ABCDEFGH.js': { entryPoint: 'src/shim.js' } },
+        outputs: { 'dist/exposed.js': { entryPoint: 'src/shim.js', imports: [] } },
       },
     });
 
     try {
-      await expect(adapter.build('bundle')).resolves.toEqual([
-        { fileName: path.join(outdir, 'exposed-ABCDEFGH.js'), entry: 'exposed.js' },
+      expect((await adapter.build('bundle')).outputs).toEqual([
+        { fileName: path.join(outdir, 'exposed.js'), kind: 'entry', entry: 'exposed.js' },
       ]);
     } finally {
       fs.rmSync(outdir, { recursive: true, force: true });
@@ -172,7 +131,7 @@ describe('createEsBuildAdapter', () => {
 
   it('does not modify the config it is given', () => {
     const config: EsBuildAdapterConfig = { plugins: [] };
-    createEsBuildAdapter(config);
+    createEsBuildAdapter(config, { workspaceRoot });
 
     expect(config).toEqual({ plugins: [] });
   });
@@ -181,8 +140,8 @@ describe('createEsBuildAdapter', () => {
   // context it left behind.
   it('replaces the context when a bundle is set up again', async () => {
     const adapter = createEsBuildAdapter({ plugins: [] }, { workspaceRoot });
-    await adapter.setup('bundle', setupOptions('shared', undefined, 'src/old.ts'));
-    await adapter.setup('bundle', setupOptions('shared', undefined, 'src/new.ts'));
+    await adapter.setup('bundle', setupOptions('shared', 'src/old.ts'));
+    await adapter.setup('bundle', setupOptions('shared', 'src/new.ts'));
 
     expect(vi.mocked(esbuild.context)).toHaveBeenCalledTimes(2);
     expect((await contextAt(0)).dispose).toHaveBeenCalledOnce();
@@ -236,11 +195,11 @@ describe('createEsBuildAdapter', () => {
     await adapter.dispose();
     await adapter.setup('bundle', setupOptions('exposed'));
 
-    await expect(adapter.build('bundle')).resolves.toEqual([]);
+    await expect(adapter.build('bundle')).resolves.toMatchObject({ outputs: [] });
   });
 
   it('ignores disposing a bundle that does not exist', async () => {
-    const adapter = createEsBuildAdapter({ plugins: [] });
+    const adapter = createEsBuildAdapter({ plugins: [] }, { workspaceRoot });
     await expect(adapter.dispose('missing')).resolves.toBeUndefined();
   });
 
@@ -261,20 +220,23 @@ describe('createEsBuildAdapter', () => {
     expect(ctx.cancel).toHaveBeenCalledOnce();
   });
 
-  it('does not record the output of a rebuild that finished after an abort', async () => {
-    const bundlerCache: EsbuildBundlerCache = new Map();
+  it('writes nothing for a rebuild that finished after an abort', async () => {
+    const outdir = path.join(os.tmpdir(), `nf-esbuild-aborted-${process.pid}`);
     const adapter = createEsBuildAdapter({ plugins: [] }, { workspaceRoot });
-    await adapter.setup('bundle', setupOptions('exposed', bundlerCache));
+    await adapter.setup('bundle', { ...setupOptions('exposed'), outdir });
     const ctx = await contextAt(0);
     const controller = new AbortController();
     ctx.rebuild.mockImplementationOnce(async () => {
       controller.abort();
-      return { outputFiles: [], metafile: { inputs: metafileInputs, outputs: {} } };
+      return {
+        outputFiles: [{ path: '/virtual/exposed.js', contents: new Uint8Array() }],
+        metafile: { inputs: metafileInputs, outputs: {} },
+      };
     });
 
     await expect(adapter.build('bundle', { signal: controller.signal })).rejects.toBeInstanceOf(
       AbortedError
     );
-    expect(bundlerCache.size).toBe(0);
+    expect(fs.existsSync(outdir)).toBe(false);
   });
 });

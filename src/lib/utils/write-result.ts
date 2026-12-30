@@ -1,25 +1,28 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type * as esbuild from 'esbuild';
-import type { NFBuildAdapterResult } from '@softarc/native-federation/domain';
+import type { NFBundleOutput } from '@softarc/native-federation/domain';
+import type { OutputKind } from '../esbuild/bundle-result.js';
 
 export function writeResult(
-  result: esbuild.BuildResult<esbuild.BuildOptions>,
+  outputFiles: esbuild.OutputFile[],
   outdir: string,
-  entryByOutputName: Map<string, string>
-): NFBuildAdapterResult[] {
-  const outputFiles = result.outputFiles || [];
+  kinds: Map<string, OutputKind>
+): NFBundleOutput[] {
   if (outputFiles.length > 0) {
     fs.mkdirSync(outdir, { recursive: true });
   }
-  // Flattening to the basename can write one path twice; core rejects two results for one entry.
-  const written = new Map<string, NFBuildAdapterResult>();
+  // Flattening to the basename can write one path twice; core rejects a file reported twice.
+  const written = new Map<string, NFBundleOutput>();
   for (const outFile of outputFiles) {
-    const fileName = path.basename(outFile.path);
-    const filePath = path.join(outdir, fileName);
-    fs.writeFileSync(filePath, outFile.contents);
-    const entry = entryByOutputName.get(fileName);
-    written.set(filePath, entry ? { fileName: filePath, entry } : { fileName: filePath });
+    const name = path.basename(outFile.path);
+    const fileName = path.join(outdir, name);
+    fs.writeFileSync(fileName, outFile.contents);
+    const kind = kinds.get(name) ?? 'asset';
+    written.set(
+      fileName,
+      typeof kind === 'string' ? { fileName, kind } : { fileName, kind: 'entry', entry: kind.entry }
+    );
   }
 
   return [...written.values()];
