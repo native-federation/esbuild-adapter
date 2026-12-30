@@ -106,6 +106,59 @@ describe('normalizeBuilderOptions', () => {
     ).toBe(cachePath);
   });
 
+  // Core empties `<cachePath>/<name>` on a minor update, which can be a source folder here.
+  it.each(['.', './', '..', '../..', path.resolve('/workspace/app'), path.resolve('/')])(
+    'rejects the cachePath %s, which contains the workspace root',
+    cachePath => {
+      expect(() =>
+        normalizeBuilderOptions({ outputPath: 'dist', workspaceRoot: '/workspace/app', cachePath })
+      ).toThrow(/cachePath .* contains the workspace root/);
+    }
+  );
+
+  it('rejects an ancestor whose child folder name starts with ".."', () => {
+    expect(() =>
+      normalizeBuilderOptions({
+        outputPath: 'dist',
+        workspaceRoot: '/workspace/..hidden/app',
+        cachePath: '..',
+      })
+    ).toThrow(/contains the workspace root/);
+  });
+
+  it.each([
+    ['..foo', '/workspace/app/..foo'],
+    ['../..foo', '/workspace/..foo'],
+    ['../app-cache', '/workspace/app-cache'],
+  ])(
+    'accepts the cachePath %s, which does not contain the workspace root',
+    (cachePath, expected) => {
+      expect(
+        normalizeBuilderOptions({ outputPath: 'dist', workspaceRoot: '/workspace/app', cachePath })
+          .cachePath
+      ).toBe(path.resolve(expected));
+    }
+  );
+
+  // The root is re-cased, so an absolute cachePath typed like the shell's cwd differs from it.
+  it('rejects the workspace root in another spelling than the one on disk', () => {
+    const shellRoot = path.resolve('/tmp/ws');
+    const diskRoot = path.resolve('/tmp/WS');
+    vi.mocked(toDiskCase).mockImplementation(p => (p === shellRoot ? diskRoot : p));
+
+    try {
+      expect(() =>
+        normalizeBuilderOptions({
+          outputPath: 'dist',
+          workspaceRoot: shellRoot,
+          cachePath: shellRoot,
+        })
+      ).toThrow(/contains the workspace root/);
+    } finally {
+      vi.mocked(toDiskCase).mockImplementation(p => p);
+    }
+  });
+
   it('keeps an absolute workspaceRoot as-is', () => {
     const root = path.resolve('/tmp/some-workspace');
     expect(normalizeBuilderOptions({ outputPath: 'dist', workspaceRoot: root }).workspaceRoot).toBe(

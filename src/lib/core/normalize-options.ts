@@ -23,6 +23,7 @@ export function normalizeBuilderOptions(
   const cachePath = options.cachePath
     ? path.resolve(workspaceRoot, options.cachePath)
     : getDefaultCachePath(workspaceRoot);
+  assertNotAboveWorkspaceRoot(cachePath, workspaceRoot);
 
   return {
     workspaceRoot,
@@ -41,6 +42,16 @@ export function normalizeBuilderOptions(
     cacheExternalArtifacts: options.cacheExternalArtifacts !== false,
     adapterConfig: options.adapterConfig ?? { plugins: [] },
   };
+}
+
+// Core empties `<cachePath>/<name>` when its version changes, which could be a source folder.
+function assertNotAboveWorkspaceRoot(cachePath: string, workspaceRoot: string): void {
+  const toRoot = path.relative(toDiskCase(cachePath), workspaceRoot);
+  if (toRoot.split(path.sep)[0] === '..' || path.isAbsolute(toRoot)) return;
+  throw new Error(
+    `[esbuild-builder] cachePath "${cachePath}" contains the workspace root. ` +
+      'Point it at a dedicated folder, e.g. ".cache/native-federation".'
+  );
 }
 
 // Without one, esbuild finds the nearest tsconfig per file; an explicit path must exist.
