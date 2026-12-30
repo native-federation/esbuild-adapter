@@ -46,14 +46,22 @@ export function createCommonJsPlugin(external: string[], { subpaths = true } = {
 }
 
 // Core's synthesized CJS entries export `default` (the real module.exports) plus each of its keys
-// as a named export; CJS callers get that default back. Any other namespace is returned as is, like
-// Node's require() of an ES module.
+// as a named export; CJS callers get that default back. Names are compared because a package may
+// change a property after it loaded, values because a named export may be an inherited property.
+// Any other namespace with a default is marked as __esModule for compiled callers, through getters
+// so its exports stay live.
 const TO_MODULE_EXPORTS = `function (ns) {
-  var value = ns.default;
-  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return ns;
-  return Object.keys(ns).every(function (key) {
-    return key === 'default' || ns[key] === value[key];
-  }) ? value : ns;
+  if (!('default' in ns)) return ns;
+  var value = Object(ns.default);
+  var names = Object.keys(value);
+  var isCommonJs = Object.keys(ns).every(function (key) {
+    return key === 'default' || names.includes(key) || ns[key] === undefined || ns[key] === value[key];
+  });
+  if (isCommonJs) return ns.default;
+  if (ns.__esModule) return ns;
+  return Object.keys(ns).reduce(function (result, key) {
+    return Object.defineProperty(result, key, { enumerable: true, get: function () { return ns[key]; } });
+  }, Object.defineProperty({}, '__esModule', { value: true }));
 }`;
 
 // Mirrors esbuild's `external` matching: exact names, their subpaths, and `*` wildcards.

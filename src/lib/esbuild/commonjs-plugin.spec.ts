@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import * as esbuild from 'esbuild';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -155,11 +156,9 @@ describe('createCommonJsPlugin', () => {
     const mod = (await run(entry('requires-esm')))['default'] as Record<string, unknown>;
 
     expect(mod['fromDefault']).toBe('default');
-    // A module namespace object, which toMatchObject can't walk.
-    expect({ ...(mod['mixed'] as object) }).toEqual({
-      default: { other: 'default' },
-      other: 'named',
-    });
+    // Its default has the names of all other exports, just like a CJS package that changed `other`
+    // after it loaded. The two can't be told apart, so both give the default.
+    expect(mod['mixed']).toEqual({ other: 'default' });
   });
 
   it('keeps the named exports of a module chialab would mistake for UMD', async () => {
@@ -184,6 +183,126 @@ describe('createCommonJsPlugin', () => {
     });
 
     expect(code).toContain('require("fake-react")');
+  });
+});
+
+// Shared packages as core publishes them: a CJS one gets its module.exports as default plus a named
+// export per key, unless it sets __esModule; then it only has the default.
+const PUBLISHED = {
+  mutated: `const main = () => main.state;
+main.state = 'initial';
+export default main;
+const state = main.state;
+export { state };
+main.state = 'changed';`,
+  umd: `class Delta {}
+Delta.default = Delta;
+Delta.Op = 'op';
+export default Delta;
+const Op = Delta.Op;
+export { Op };`,
+  // The browser build lacks a key that core saw in Node, like React's \`act\` in production.
+  'fewer-keys': `const main = { a: 'a' };
+export default main;
+const a = main.a, act = main.act;
+export { a, act };`,
+  flagged: `const exports = { default: () => 'the default', named: 'the name' };
+Object.defineProperty(exports, '__esModule', { value: true });
+export default exports;`,
+  primitive: `export default 'text';`,
+  esm: `export default () => 'called';
+export let count = 0;
+export const increment = () => { count++; };`,
+  // Methods live on the prototype, so they are no keys of the default.
+  instance: `class Emitter { on() { return 'on'; } }
+const emitter = new Emitter();
+export default emitter;
+export const on = emitter.on;`,
+  'names-only': `export const a = 'a';`,
+  // Node gives a flagged CJS file this shape: all of module.exports as default, plus its names.
+  'node-flagged': `const exports = { __esModule: true, default: () => 'the default', named: 'the name' };
+export default exports;
+export const __esModule = true, named = exports.named;`,
+};
+
+describe('require() of a shared package', () => {
+  // What TypeScript and Babel emit for a default import.
+  const INTEROP = 'const interop = m => (m && m.__esModule ? m : { default: m });';
+
+  // Runs in its own process, as a browser would load it: Vitest has a global `require`.
+  async function evaluate(source: string): Promise<unknown> {
+    for (const [name, code] of Object.entries(PUBLISHED)) pkg(name, 'index.mjs', code);
+    write('requires.js', `${INTEROP}\nmodule.exports = ${source};\n`);
+    const external = Object.keys(PUBLISHED);
+    write(
+      'requires.mjs',
+      await bundle([path.join(ws, 'requires.js')], [createCommonJsPlugin(external)], { external })
+    );
+    write(
+      'runner.mjs',
+      `import result from './requires.mjs';\nconsole.log(JSON.stringify(result));\n`
+    );
+    const out = execFileSync(process.execPath, [path.join(ws, 'runner.mjs')], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+    });
+    return JSON.parse(out);
+  }
+
+  it.each([
+    {
+      name: 'a package that changes a property after loading',
+      source: `require('mutated')()`,
+      expected: 'changed',
+    },
+    {
+      name: 'a UMD-like package that is its own default (#108)',
+      source: `[typeof require('umd'), require('umd').Op, require('umd').default === require('umd')]`,
+      expected: ['function', 'op', true],
+    },
+    {
+      name: 'a package without a key core listed',
+      source: `[Object.keys(require('fewer-keys')), '__esModule' in require('fewer-keys')]`,
+      expected: [['a'], false],
+    },
+    {
+      name: 'an __esModule package',
+      source: `[interop(require('flagged')).default(), require('flagged').named]`,
+      expected: ['the default', 'the name'],
+    },
+    {
+      name: 'an __esModule package that Node loads itself',
+      source: `[interop(require('node-flagged')).default(), require('node-flagged').named]`,
+      expected: ['the default', 'the name'],
+    },
+    {
+      name: 'a package that exports a primitive',
+      source: `require('primitive')`,
+      expected: 'text',
+    },
+  ])('gives the module.exports of $name', async ({ source, expected }) => {
+    expect(await evaluate(source)).toEqual(expected);
+  });
+
+  it('gives compiled code the default of an ES module with other exports', async () => {
+    expect(await evaluate(`interop(require('esm')).default()`)).toBe('called');
+  });
+
+  it('keeps the exports of an ES module live and enumerable', async () => {
+    const source = `(lib => { lib.increment(); return [lib.count, Object.keys(lib).sort()]; })(require('esm'))`;
+
+    expect(await evaluate(source)).toEqual([1, ['count', 'default', 'increment']]);
+  });
+
+  it('gives the default when the named exports are its inherited methods', async () => {
+    expect(
+      await evaluate(`Object.keys(require('instance')).concat(require('instance').on())`)
+    ).toEqual(['on']);
+  });
+
+  // Like Node, which only sets __esModule when there is a default.
+  it('leaves an ES module without a default unmarked', async () => {
+    expect(await evaluate(`[interop(require('names-only')).default.a]`)).toEqual(['a']);
   });
 });
 
