@@ -23,7 +23,7 @@ The esbuild adapter for **Native Federation**: the mental model of Module Federa
 Install the adapter next to its peer dependency, core. It needs Node 22 or later:
 
 ```bash
-npm i -D @softarc/native-federation@5.0.0-next.7 @softarc/native-federation-esbuild@5.0.0-next.0
+npm i -D @softarc/native-federation@5.0.0-next.8 @softarc/native-federation-esbuild@5.0.0-next.1
 ```
 
 Describe what the application shares and exposes in `federation.config.mjs`:

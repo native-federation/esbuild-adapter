@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@softarc/native-federation-typescript-analyzer':
-        specifier: 5.0.0-next.7
-        version: 5.0.0-next.7(@softarc/native-federation@5.0.0-next.7)
+        specifier: 5.0.0-next.8
+        version: 5.0.0-next.8(@softarc/native-federation@5.0.0-next.8)
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -22,8 +22,8 @@ importers:
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.15.0(jiti@2.7.0)(supports-color@7.2.0))
       '@softarc/native-federation':
-        specifier: 5.0.0-next.7
-        version: 5.0.0-next.7
+        specifier: 5.0.0-next.8
+        version: 5.0.0-next.8
       '@types/node':
         specifier: ~24.10.15
         version: 24.10.15
@@ -675,14 +675,14 @@ packages:
   '@rolldown/pluginutils@1.1.1':
     resolution: {integrity: sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA==}
 
-  '@softarc/native-federation-typescript-analyzer@5.0.0-next.7':
-    resolution: {integrity: sha512-v7bqN9osrDGjjpeTBReTyYXAymKvwTOVUJ5yWdLONHhD3381H0kZ/O4bMLIl3ENAI07TId4oFYL/Xkc4J1mFZA==}
+  '@softarc/native-federation-typescript-analyzer@5.0.0-next.8':
+    resolution: {integrity: sha512-UCLKiny/+v8bOsF2QCSv0qvQLS9XfnGrPc8xS4hd7gXKJD8dqzKsowxHnPiikhgfwi8sqd3F0cPNrVKh5FdXGQ==}
     engines: {node: '>=22'}
     peerDependencies:
-      '@softarc/native-federation': ~5.0.0-next.7
+      '@softarc/native-federation': ~5.0.0-next.8
 
-  '@softarc/native-federation@5.0.0-next.7':
-    resolution: {integrity: sha512-cjS2DovSt+rwB8Cb/7Q9h7gOZJYtiHehslr5qbYYhb7YEjKBZf5Ufw8hPelQDeBGGwfpMpgP38JG8k8WWRNt1A==}
+  '@softarc/native-federation@5.0.0-next.8':
+    resolution: {integrity: sha512-clnUA2PthkEB1KKSDiAFAAEeWB/gPQRnlzIv+DfT79X/4LpWVhtSzkPQWejUfctLcF+HYEulvWE38NHmsV5ppQ==}
     engines: {node: '>=22'}
 
   '@tybys/wasm-util@0.10.5':
@@ -1782,13 +1782,13 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.1': {}
 
-  '@softarc/native-federation-typescript-analyzer@5.0.0-next.7(@softarc/native-federation@5.0.0-next.7)':
+  '@softarc/native-federation-typescript-analyzer@5.0.0-next.8(@softarc/native-federation@5.0.0-next.8)':
     dependencies:
-      '@softarc/native-federation': 5.0.0-next.7
+      '@softarc/native-federation': 5.0.0-next.8
       es-module-lexer: 3.0.5
       typescript: 6.0.3
 
-  '@softarc/native-federation@5.0.0-next.7':
+  '@softarc/native-federation@5.0.0-next.8':
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
       chalk: 6.0.1
