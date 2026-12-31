@@ -90,7 +90,11 @@ beforeAll(() => {
         target: 'es2022',
         module: 'esnext',
         moduleResolution: 'bundler',
-        paths: { '@org/ui': ['./libs/ui/index.ts'], '@org/data': ['./libs/data/index.ts'] },
+        paths: {
+          '@org/ui': ['./libs/ui/index.ts'],
+          '@org/data': ['./libs/data/index.ts'],
+          '@org/kit': ['./built/kit'],
+        },
       },
     })
   );
@@ -105,6 +109,20 @@ export default withNativeFederation({
 });
 `
   );
+  // A built library, as ng-packagr writes it: the entry file is not in the folder the path names.
+  write(
+    'built/kit/package.json',
+    JSON.stringify({
+      name: '@org/kit',
+      version: '1.0.0',
+      type: 'module',
+      module: 'fesm2022/kit.mjs',
+      typings: 'index.d.ts',
+      exports: { '.': { types: './index.d.ts', default: './fesm2022/kit.mjs' } },
+    })
+  );
+  write('built/kit/index.d.ts', `export declare const count: () => number;\n`);
+  write('built/kit/fesm2022/kit.mjs', `let n = 0;\nexport const count = () => ++n;\n`);
   pkg(
     'esm-dep',
     `import user from 'cjs-user';\nexport const greet = s => user.hello + s;\n`,
@@ -237,6 +255,23 @@ describe('the adapter contract, through core', () => {
     expect(execute(fb.federationInfo, outputPath)).toBe(
       '[state:a],state,legacy-state,side-text|data:light:common:lazy:common:'
     );
+    expect(warnings).toEqual([]);
+  });
+
+  // Core publishes the library under its name either way; a copy in the importer would be a second
+  // instance of it.
+  it('shares one instance of a built library that is imported by its folder', async () => {
+    write('src/a.ts', `import { count } from '@org/kit';\nexport const a = () => 'a' + count();\n`);
+    write(
+      'src/b.ts',
+      `import { count } from '../built/kit';\nexport const b = async () => 'b' + count();\n`
+    );
+    const { fb, outputPath } = await open();
+    await fb.build();
+    await fb.close();
+
+    expect(fb.federationInfo.shared.map(s => s.packageName)).toContain('@org/kit');
+    expect(execute(fb.federationInfo, outputPath)).toBe('a1|b2');
     expect(warnings).toEqual([]);
   });
 
